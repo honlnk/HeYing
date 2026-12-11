@@ -1,0 +1,8 @@
+.build/
+dist/
+build/
+.DS_Store
+*.swp
+*.swo
+installation.yaml
+.swiftpm/
