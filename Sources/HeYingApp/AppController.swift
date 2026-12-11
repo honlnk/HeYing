@@ -30,6 +30,8 @@ final class AppController: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var ipcGeneration = 0
     private var started = false
+    private var lastRegisteredHotkey: KeyCombo?
+    private var hasRegisteredHotkey = false
 
     init(
         settingsStore: SettingsStore = SettingsStore(),
@@ -72,7 +74,7 @@ final class AppController: ObservableObject {
         frontmostMonitor.start()
         inputSourceMonitor.start()
         permission.startPolling()
-        hotkeyRegistrationFailed = !hotkeyManager.register(settingsStore.settings.pauseHotkey)
+        registerHotkey(settingsStore.settings.pauseHotkey)
         observeSettings()
         observeWake()
         startTickTimer()
@@ -103,6 +105,8 @@ final class AppController: ObservableObject {
         frontmostMonitor.stop()
         inputSourceMonitor.stop()
         _ = hotkeyManager.register(nil)
+        lastRegisteredHotkey = nil
+        hasRegisteredHotkey = false
         ipcGeneration += 1
         ipcQueue.sync {
             self.ipcService.stop()
@@ -327,8 +331,17 @@ final class AppController: ObservableObject {
         var configuration = FusionConfiguration(settings: settings)
         configuration.blacklist.insert(ownBundleID)
         fusion.applyConfiguration(configuration)
-        hotkeyRegistrationFailed = !hotkeyManager.register(settings.pauseHotkey)
+        registerHotkey(settings.pauseHotkey)
         publish(fusion.snapshot(), force: true)
+    }
+
+    private func registerHotkey(_ combo: KeyCombo?) {
+        if hasRegisteredHotkey, combo == lastRegisteredHotkey, !hotkeyRegistrationFailed {
+            return
+        }
+        lastRegisteredHotkey = combo
+        hasRegisteredHotkey = true
+        hotkeyRegistrationFailed = !hotkeyManager.register(combo)
     }
 
     private func observeWake() {
