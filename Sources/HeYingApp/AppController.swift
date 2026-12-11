@@ -26,6 +26,7 @@ final class AppController: ObservableObject {
     private let ownBundleID: String
 
     private var tickTimer: Timer?
+    private var tickInterval: TimeInterval = 1.0
     private var settingsCancellable: AnyCancellable?
     private var wakeObserver: NSObjectProtocol?
     private var ipcGeneration = 0
@@ -370,14 +371,33 @@ final class AppController: ObservableObject {
     }
 
     private func startTickTimer() {
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        installTickTimer(interval: 1.0)
+    }
+
+    private func installTickTimer(interval: TimeInterval) {
+        tickTimer?.invalidate()
+        tickInterval = interval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.started else { return }
                 self.publish(self.fusion.handle(.tick(now: HeYingClock.now)))
             }
         }
+        timer.tolerance = interval * 0.1
         RunLoop.main.add(timer, forMode: .common)
         tickTimer = timer
+    }
+
+    /// 只有余晖消退或卡顿倒计时需要 10Hz；完全空闲时降到 1Hz，空闲 CPU 趋近零。
+    private func updateTickRate() {
+        let needsFastTick = !snapshot.highlights.isEmpty
+            || (fusion.configuration.hintMode == .stutter
+                && snapshot.nextRole != nil
+                && !snapshot.hintsVisible)
+        let desired: TimeInterval = needsFastTick ? 0.1 : 1.0
+        if desired != tickInterval {
+            installTickTimer(interval: desired)
+        }
     }
 
     private func publish(_ candidate: FusionSnapshot, force: Bool = false) {
@@ -401,6 +421,9 @@ final class AppController: ObservableObject {
         let status = rimeManager.status(runtimeConnected: candidate.rimeConnected)
         if status != rimeStatus {
             rimeStatus = status
+        }
+        if tickTimer != nil {
+            updateTickRate()
         }
     }
 }
