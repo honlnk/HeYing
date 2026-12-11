@@ -276,6 +276,12 @@ public struct InputSession: Sendable {
         nextParagraphID += 1
     }
 
+    /// 静默丢弃当前段，不进入历史。用于启动半截防护等不应显示的残缺输入。
+    public mutating func discardCurrent() {
+        current = InputParagraph(id: nextParagraphID)
+        nextParagraphID += 1
+    }
+
     public mutating func setHistoryLimit(_ limit: Int) {
         historyLimit = min(10, max(1, limit))
         trimHistory()
