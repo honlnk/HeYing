@@ -1,0 +1,202 @@
+import HeYingCore
+import SwiftUI
+
+struct PanelRootView: View {
+    @ObservedObject var controller: AppController
+    @ObservedObject var settingsStore: SettingsStore
+    let onOpenSettings: () -> Void
+
+    @Environment(\.colorScheme) private var systemScheme
+    @State private var hovering = false
+
+    var body: some View {
+        let settings = settingsStore.settings
+        let presentation = PanelPresentation(
+            snapshot: controller.snapshot,
+            settings: settings,
+            rimeStatus: controller.rimeStatus
+        )
+        let theme = PanelTheme(
+            theme: settings.theme,
+            systemScheme: systemScheme,
+            scale: CGFloat(settings.fontScale.factor)
+        )
+        let suppressed = isSuppressed(presentation.state)
+        let showsBottomBar = !settings.bottomBarAutoHide || hovering
+
+        ZStack {
+            background(theme)
+
+            VStack(spacing: 11 * theme.scale) {
+                StatusBarView(presentation: presentation, theme: theme)
+                ParagraphCardsView(
+                    cards: presentation.cards,
+                    state: presentation.state,
+                    showsRimePlaceholder: presentation.showsRimePlaceholder,
+                    theme: theme
+                )
+                VirtualKeyboardView(
+                    highlights: controller.snapshot.highlights,
+                    now: controller.snapshot.now,
+                    fadeDuration: settings.keyFadeDuration,
+                    emphasis: presentation.keyboardEmphasis,
+                    theme: theme
+                )
+                BottomBarView(
+                    hintMode: settings.hintMode,
+                    isPaused: controller.snapshot.paused,
+                    hotkeyDisplay: settings.pauseHotkey?.displayString,
+                    theme: theme,
+                    onToggleHintMode: {
+                        controller.setHintMode(settings.hintMode == .persistent ? .stutter : .persistent)
+                    },
+                    onTogglePause: { controller.togglePause() },
+                    onOpenSettings: onOpenSettings
+                )
+                .opacity(showsBottomBar ? 1 : 0)
+                .allowsHitTesting(showsBottomBar)
+                .animation(.easeOut(duration: 0.16), value: showsBottomBar)
+            }
+            .padding(18 * theme.scale)
+            .opacity(suppressed ? 0.24 : 1)
+            .blur(radius: suppressed ? 5 : 0)
+            .grayscale(suppressed ? 0.9 : 0)
+            .animation(.easeOut(duration: 0.18), value: suppressed)
+
+            stateOverlay(presentation: presentation, theme: theme)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 20 * theme.scale, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20 * theme.scale, style: .continuous)
+                .strokeBorder(theme.border, lineWidth: 0.8)
+        )
+        .background(Color.clear)
+        .onHover { hovering = $0 }
+        .environment(\.colorScheme, theme.colorScheme)
+        .frame(minWidth: 760, minHeight: 520)
+    }
+
+    private func isSuppressed(_ state: PanelState) -> Bool {
+        state == .paused || state == .blacklisted || state == .missingPermission
+    }
+
+    private func background(_ theme: PanelTheme) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20 * theme.scale, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            theme.background,
+                            theme.isDark
+                                ? Color(red: 0.043, green: 0.063, blue: 0.086)
+                                : Color(red: 0.973, green: 0.980, blue: 0.988)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+
+            Circle()
+                .fill(theme.accent.opacity(theme.isDark ? 0.13 : 0.10))
+                .frame(width: 420 * theme.scale, height: 420 * theme.scale)
+                .blur(radius: 130 * theme.scale)
+                .offset(x: -310 * theme.scale, y: -250 * theme.scale)
+
+            Circle()
+                .fill(theme.initialTint.opacity(theme.isDark ? 0.10 : 0.08))
+                .frame(width: 360 * theme.scale, height: 360 * theme.scale)
+                .blur(radius: 130 * theme.scale)
+                .offset(x: 340 * theme.scale, y: 230 * theme.scale)
+        }
+    }
+
+    @ViewBuilder
+    private func stateOverlay(presentation: PanelPresentation, theme: PanelTheme) -> some View {
+        switch presentation.state {
+        case .missingPermission:
+            overlayCard(
+                icon: "lock.shield.fill",
+                title: "需要「输入监控」权限",
+                message: "鹤影只读取按键用于本地显示，不拦截、不修改任何输入。授权后无需重启即可开始监听。",
+                buttonTitle: "去授权",
+                theme: theme,
+                action: { controller.requestInputMonitoringPermission() }
+            )
+        case .paused:
+            overlayCard(
+                icon: "pause.circle.fill",
+                title: "已暂停",
+                message: "输入历史已全部清空。点击下方按钮或按全局暂停快捷键即可恢复监听。",
+                buttonTitle: "恢复监听",
+                theme: theme,
+                action: { controller.resumeMonitoring() }
+            )
+        case .blacklisted:
+            overlayCard(
+                icon: "eye.slash.fill",
+                title: "此应用中不监听",
+                message: "当前前台应用在隐私黑名单中。切换到其他应用后会自动恢复。",
+                buttonTitle: nil,
+                theme: theme,
+                action: {}
+            )
+        default:
+            EmptyView()
+        }
+    }
+
+    private func overlayCard(
+        icon: String,
+        title: String,
+        message: String,
+        buttonTitle: String?,
+        theme: PanelTheme,
+        action: @escaping () -> Void
+    ) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 20 * theme.scale, style: .continuous)
+                .fill(theme.background.opacity(theme.isDark ? 0.58 : 0.66))
+
+            VStack(spacing: 12 * theme.scale) {
+                Image(systemName: icon)
+                    .font(.system(size: 30 * theme.scale, weight: .medium))
+                    .foregroundStyle(theme.accent)
+                Text(title)
+                    .font(.system(size: 18 * theme.scale, weight: .semibold, design: .rounded))
+                    .foregroundStyle(theme.textPrimary)
+                Text(message)
+                    .font(.system(size: 11.5 * theme.scale))
+                    .foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(3)
+                    .frame(maxWidth: 340 * theme.scale)
+                if let buttonTitle {
+                    Button(action: action) {
+                        Text(buttonTitle)
+                            .font(.system(size: 12 * theme.scale, weight: .semibold))
+                            .foregroundStyle(theme.isDark ? Color.black.opacity(0.82) : Color.white)
+                            .padding(.horizontal, 20 * theme.scale)
+                            .padding(.vertical, 8 * theme.scale)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(theme.accent)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2 * theme.scale)
+                }
+            }
+            .padding(28 * theme.scale)
+            .background(
+                RoundedRectangle(cornerRadius: 18 * theme.scale, style: .continuous)
+                    .fill(theme.surfaceRaised.opacity(theme.isDark ? 0.80 : 0.94))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18 * theme.scale, style: .continuous)
+                    .strokeBorder(theme.border, lineWidth: 0.8)
+            )
+            .shadow(color: Color.black.opacity(theme.isDark ? 0.40 : 0.14), radius: 26, y: 10)
+        }
+        .transition(.opacity)
+    }
+}
