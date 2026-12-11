@@ -83,6 +83,34 @@ public struct RimeBackupManifest: Codable, Equatable, Sendable {
     }
 }
 
+public struct RimeInstalledManifest: Codable, Equatable, Sendable {
+    public var schemaID: String
+    public var installedAt: String
+    public var pluginPath: String
+    public var pluginSHA256: String
+    public var configurationPath: String
+    public var configurationSHA256: String
+    public var configurationExistedBefore: Bool
+
+    public init(
+        schemaID: String,
+        installedAt: String,
+        pluginPath: String,
+        pluginSHA256: String,
+        configurationPath: String,
+        configurationSHA256: String,
+        configurationExistedBefore: Bool
+    ) {
+        self.schemaID = schemaID
+        self.installedAt = installedAt
+        self.pluginPath = pluginPath
+        self.pluginSHA256 = pluginSHA256
+        self.configurationPath = configurationPath
+        self.configurationSHA256 = configurationSHA256
+        self.configurationExistedBefore = configurationExistedBefore
+    }
+}
+
 public struct RimeInstallResult: Equatable, Sendable {
     public var pluginPath: URL
     public var configurationPath: URL
@@ -97,7 +125,10 @@ public enum RimePluginError: LocalizedError, Equatable {
     case squirrelNotInstalled
     case pluginSourceMissing(String)
     case unsupportedInlinePatch(String)
+    case configurationUnreadable(String)
     case backupFailed(String)
+    case installedFileModified(String)
+    case manifestFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -107,8 +138,14 @@ public enum RimePluginError: LocalizedError, Equatable {
             return "找不到随应用打包的 Rime 插件：\(path)"
         case .unsupportedInlinePatch(let path):
             return "\(path) 使用了行内 patch 写法，鹤影无法安全增量注入；请改为块状 patch 后重试"
+        case .configurationUnreadable(let message):
+            return "无法安全读取 Rime 配置：\(message)"
         case .backupFailed(let message):
             return "备份 Rime 配置失败：\(message)"
+        case .installedFileModified(let path):
+            return "\(path) 在安装后被修改过，鹤影不会自动删除它；请确认后手动处理"
+        case .manifestFailed(let message):
+            return "写入安装清单失败：\(message)"
         }
     }
 }
@@ -154,6 +191,15 @@ public final class RimePluginManager {
         fileManager.fileExists(atPath: paths.pluginFileURL.path)
     }
 
+    public var installedManifestURL: URL {
+        paths.appSupportDirectory.appendingPathComponent("install-manifest.json")
+    }
+
+    public func installedManifest() -> RimeInstalledManifest? {
+        guard let data = try? Data(contentsOf: installedManifestURL) else { return nil }
+        return try? JSONDecoder().decode(RimeInstalledManifest.self, from: data)
+    }
+
     public var customConfigurationPath: URL {
         paths.rimeUserDirectory.appendingPathComponent("\(detectSchemaID()).custom.yaml")
     }
@@ -197,10 +243,8 @@ public final class RimePluginManager {
         let schemaID = detectSchemaID()
         let customURL = paths.rimeUserDirectory.appendingPathComponent("\(schemaID).custom.yaml")
         let customExisted = fileManager.fileExists(atPath: customURL.path)
-        let originalCustom = customExisted
-            ? (try? String(contentsOf: customURL, encoding: .utf8)) ?? ""
-            : ""
-        let alreadyInstalled = originalCustom.contains("heying_notifier")
+        let originalCustom = try readConfiguration(at: customURL) ?? ""
+        let alreadyInstalled = RimeYAMLPatch.containsInjectedProcessor(originalCustom)
         let patchedCustom = alreadyInstalled
             ? originalCustom
             : try RimeYAMLPatch.injectProcessor(into: originalCustom, createdNewFile: !customExisted, path: customURL.path)
@@ -222,6 +266,12 @@ public final class RimePluginManager {
             try patchedCustom.write(to: customURL, atomically: true, encoding: .utf8)
         }
 
+        try writeInstalledManifest(
+            schemaID: schemaID,
+            configurationURL: customURL,
+            configurationExistedBefore: customExisted
+        )
+
         return RimeInstallResult(
             pluginPath: paths.pluginFileURL,
             configurationPath: customURL,
@@ -235,25 +285,34 @@ public final class RimePluginManager {
 
     @discardableResult
     public func uninstall() throws -> RimeInstallResult {
-        let schemaID = detectSchemaID()
-        let customURL = paths.rimeUserDirectory.appendingPathComponent("\(schemaID).custom.yaml")
+        let manifest = installedManifest()
+        let schemaID = manifest?.schemaID ?? detectSchemaID()
+        let customURL = manifest.map { URL(fileURLWithPath: $0.configurationPath) }
+            ?? paths.rimeUserDirectory.appendingPathComponent("\(schemaID).custom.yaml")
         let customExisted = fileManager.fileExists(atPath: customURL.path)
-        let originalCustom = customExisted
-            ? (try? String(contentsOf: customURL, encoding: .utf8)) ?? ""
-            : ""
+        let originalCustom = try readConfiguration(at: customURL) ?? ""
 
         let backupDirectory = try backup(files: [customURL, paths.pluginFileURL])
+
+        // 清单记录了安装时插件的精确内容；用户之后改过插件就拒绝自动删除。
+        if let manifest, fileManager.fileExists(atPath: paths.pluginFileURL.path) {
+            let currentData = try Data(contentsOf: paths.pluginFileURL)
+            guard sha256(currentData) == manifest.pluginSHA256 else {
+                throw RimePluginError.installedFileModified(paths.pluginFileURL.path)
+            }
+        }
 
         try? fileManager.removeItem(at: paths.pluginFileURL)
 
         if customExisted {
             let removal = RimeYAMLPatch.removeProcessor(from: originalCustom)
-            if removal.trimmedRemaining.isEmpty && originalCustom.contains("[HeYing] generated file") {
+            if removal.trimmedRemaining.isEmpty {
                 try? fileManager.removeItem(at: customURL)
             } else {
                 try removal.content.write(to: customURL, atomically: true, encoding: .utf8)
             }
         }
+        try? fileManager.removeItem(at: installedManifestURL)
 
         return RimeInstallResult(
             pluginPath: paths.pluginFileURL,
@@ -285,6 +344,17 @@ public final class RimePluginManager {
         return ids
     }
 
+    private func readConfiguration(at url: URL) throws -> String? {
+        guard fileManager.fileExists(atPath: url.path) else { return nil }
+        do {
+            return try String(contentsOf: url, encoding: .utf8)
+        } catch {
+            throw RimePluginError.configurationUnreadable(
+                "\(url.path)：\(error.localizedDescription)"
+            )
+        }
+    }
+
     private func backup(files: [URL]) throws -> URL {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -300,7 +370,13 @@ public final class RimePluginManager {
             var entries: [RimeBackupManifest.FileEntry] = []
             for file in files {
                 let existed = fileManager.fileExists(atPath: file.path)
-                let data = existed ? try? Data(contentsOf: file) : nil
+                let data: Data?
+                if existed {
+                    // 文件存在却读不出来时必须中止；绝不能把“读取失败”当成空文件继续覆盖。
+                    data = try Data(contentsOf: file)
+                } else {
+                    data = nil
+                }
                 let hash = data.map { sha256($0) }
                 var backupPath: String?
                 if let data {
@@ -311,6 +387,10 @@ public final class RimePluginManager {
                         withIntermediateDirectories: true
                     )
                     try data.write(to: destination)
+                    let written = try Data(contentsOf: destination)
+                    guard sha256(written) == hash else {
+                        throw RimePluginError.backupFailed("备份校验不一致：\(file.path)")
+                    }
                     backupPath = destination.path
                 }
                 entries.append(RimeBackupManifest.FileEntry(
@@ -330,7 +410,40 @@ public final class RimePluginManager {
             try data.write(to: directory.appendingPathComponent("manifest.json"))
             return directory
         } catch {
+            try? fileManager.removeItem(at: directory)
+            if let error = error as? RimePluginError {
+                throw error
+            }
             throw RimePluginError.backupFailed(error.localizedDescription)
+        }
+    }
+
+    private func writeInstalledManifest(
+        schemaID: String,
+        configurationURL: URL,
+        configurationExistedBefore: Bool
+    ) throws {
+        do {
+            let pluginData = try Data(contentsOf: paths.pluginFileURL)
+            let configurationData = try Data(contentsOf: configurationURL)
+            let manifest = RimeInstalledManifest(
+                schemaID: schemaID,
+                installedAt: ISO8601DateFormatter().string(from: Date()),
+                pluginPath: paths.pluginFileURL.path,
+                pluginSHA256: sha256(pluginData),
+                configurationPath: configurationURL.path,
+                configurationSHA256: sha256(configurationData),
+                configurationExistedBefore: configurationExistedBefore
+            )
+            try fileManager.createDirectory(
+                at: paths.appSupportDirectory,
+                withIntermediateDirectories: true
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(manifest).write(to: installedManifestURL, options: .atomic)
+        } catch {
+            throw RimePluginError.manifestFailed(error.localizedDescription)
         }
     }
 
@@ -359,7 +472,7 @@ public enum RimeYAMLPatch {
     }
 
     public static func injectProcessor(into content: String, createdNewFile: Bool, path: String) throws -> String {
-        if content.contains("heying_notifier") {
+        if containsInjectedProcessor(content) {
             return content
         }
 
@@ -401,13 +514,50 @@ public enum RimeYAMLPatch {
         return output
     }
 
-    public static func removeProcessor(from content: String) -> RemovalResult {
+    /// 只在带成对 `# [HeYing] begin/end` 标记的块内识别注入；
+    /// 文件的生成头或块外用户自己的同名处理器行不算我们注入的内容。
+    public static func containsInjectedProcessor(_ content: String) -> Bool {
         let lines = content.components(separatedBy: "\n")
-        var kept: [String] = []
+        var insideBlock = false
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.contains(marker) { continue }
-            if trimmed.contains("lua_processor@*heying_notifier") { continue }
+            if trimmed == "# \(marker) begin" {
+                insideBlock = true
+            } else if trimmed == "# \(marker) end" {
+                insideBlock = false
+            } else if insideBlock && trimmed == processorLine {
+                return true
+            }
+        }
+        // 用户手工配置了同一处理器：同样视为已安装，避免注入重复键。
+        return lines.contains { $0.trimmingCharacters(in: .whitespaces) == processorLine }
+    }
+
+    public static func removeProcessor(from content: String) -> RemovalResult {
+        let lines = content.components(separatedBy: "\n")
+        let generatedByUs = content.contains(generatedMarker)
+
+        // 精确删除成对标记块；未闭合的 begin 不处理，避免吞掉用户后续配置。
+        var excluded = Set<Int>()
+        var blockStart: Int?
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed == "# \(marker) begin" {
+                if blockStart == nil { blockStart = index }
+            } else if trimmed == "# \(marker) end", let start = blockStart {
+                for cursor in start...index { excluded.insert(cursor) }
+                blockStart = nil
+            }
+        }
+
+        var kept: [String] = []
+        for (index, line) in lines.enumerated() {
+            if excluded.contains(index) { continue }
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            // 生成文件头由鹤影创建；普通用户文件里出现的同名文本一律保留。
+            if generatedByUs && trimmed.hasPrefix(generatedMarker) { continue }
+            // 仅当文件整体由鹤影生成时，清理可能残留的块外注入行。
+            if generatedByUs && trimmed == processorLine { continue }
             kept.append(line)
         }
 

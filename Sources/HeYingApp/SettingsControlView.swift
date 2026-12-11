@@ -12,6 +12,37 @@ struct ControlSettingsView: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            if let tapError = controller.tapError {
+                SettingsCard(title: "键盘监听异常", subtitle: "鹤影暂时无法接收按键。") {
+                    Label(tapError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 10) {
+                        Button("重试监听") { controller.retryMonitoring() }
+                            .buttonStyle(.borderedProminent)
+                        if !controller.permissionGranted {
+                            Button("打开输入监控设置") {
+                                controller.requestInputMonitoringPermission()
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                }
+            }
+
+            if let ipcError = controller.ipcError {
+                SettingsCard(title: "Rime 通信异常", subtitle: "内存交换盘或事件通道未能正常工作。") {
+                    Label(ipcError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("鹤影会继续在后台重试；若持续失败，请检查磁盘空间或重新启动应用。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             SettingsCard(title: "暂停监听快捷键", subtitle: "支持重新录制或清空；至少包含 Control、Option 或 Command。") {
                 HStack(spacing: 10) {
                     HotkeyRecorderView(combo: settingsStore.settings.pauseHotkey) { combo in

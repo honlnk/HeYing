@@ -106,7 +106,7 @@ struct RimeLuaIPCIntegrationTests {
         #expect(events[5].asciiMode)
     }
 
-    @Test("在线事件经接收器读取后文件归零")
+    @Test("在线事件经接收器读取后不重复，日志保持可追加")
     func readerConsumesLuaEvents() throws {
         let home = makeHome()
         let disk = makeDisk(home: home)
@@ -123,7 +123,9 @@ struct RimeLuaIPCIntegrationTests {
         let events = reader.readAvailableEvents()
         #expect(events.count == 6)
         let attributes = try FileManager.default.attributesOfItem(atPath: disk.eventsFileURL.path)
-        #expect((attributes[.size] as? Int) == 0)
+        #expect(((attributes[.size] as? Int) ?? 0) > 0)
+        // 游标读取：同一批事件不会在下一轮被重复返回。
+        #expect(reader.readAvailableEvents().isEmpty)
     }
 
     @Test("鹤影未运行 / 无心跳时零等待跳过且不创建文件")
@@ -153,7 +155,7 @@ struct RimeLuaIPCIntegrationTests {
         #expect(!FileManager.default.fileExists(atPath: ipc.appendingPathComponent("events.log").path))
     }
 
-    @Test("单次未读积压超过 64KB 时自动截断重写")
+    @Test("单次未读积压超过 64KB 时轮转到 overflow，不丢新事件")
     func sixtyFourKilobyteGuard() throws {
         let home = makeHome()
         let disk = makeDisk(home: home)
@@ -170,16 +172,22 @@ struct RimeLuaIPCIntegrationTests {
         let run = try runLua(mode: "burst", home: home)
         #expect(run.status == 0, "lua 失败: \(run.stderr)")
 
-        let attributes = try FileManager.default.attributesOfItem(atPath: disk.eventsFileURL.path)
-        let size = (attributes[.size] as? Int) ?? 0
-        #expect(size < 70_000)
-        #expect(size > 0)
+        let overflow = disk.mountPoint.appendingPathComponent(IPCPaths.eventsOverflowFileName)
+        #expect(FileManager.default.fileExists(atPath: overflow.path))
+        #expect(try Data(contentsOf: overflow) == filler)
+
+        // 新事件完整落在新的 events.log 中，没有被截断写入丢弃。
         let events = RimeEventCodec.decode(contents: try String(contentsOf: disk.eventsFileURL, encoding: .utf8))
-        #expect(!events.isEmpty)
-        #expect(events.contains { $0.kind == .commit })
-        #expect(events.allSatisfy {
-            $0.kind == .hello || ($0.kind == .commit && $0.text == "鹤影")
-        })
+        #expect(events.count == 801)
+        #expect(events.first?.kind == .hello)
+        #expect(events.dropFirst().allSatisfy { $0.kind == .commit && $0.text == "鹤影" })
+
+        // 接收器先消费并删除 overflow，再按游标读取全部 801 条事件。
+        let reader = IPCEventReader(fileURL: disk.eventsFileURL)
+        let received = reader.readAvailableEvents()
+        #expect(received.count == 801)
+        #expect(!FileManager.default.fileExists(atPath: overflow.path))
+        #expect(reader.readAvailableEvents().isEmpty)
     }
 
     @Test("插件初始化 hello 事件")
@@ -198,5 +206,23 @@ struct RimeLuaIPCIntegrationTests {
         #expect(events.count == 1)
         #expect(events[0].kind == .hello)
         #expect(events[0].code == "")
+    }
+
+    @Test("重复初始化会断开旧 notifier，同一提交不重复上报")
+    func duplicateInitDisconnectsOldNotifiers() throws {
+        let home = makeHome()
+        let disk = makeDisk(home: home)
+        defer {
+            try? disk.unmount()
+            try? FileManager.default.removeItem(at: home)
+        }
+        try disk.mount()
+        try disk.writeHeartbeat()
+        let run = try runLua(mode: "double-init", home: home)
+        #expect(run.status == 0, "lua 失败: \(run.stderr)")
+
+        let events = RimeEventCodec.decode(contents: try String(contentsOf: disk.eventsFileURL, encoding: .utf8))
+        #expect(events.filter { $0.kind == .hello }.count == 2)
+        #expect(events.filter { $0.kind == .commit }.count == 1)
     }
 }

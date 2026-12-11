@@ -5,7 +5,17 @@ public enum IPCPaths {
     public static let volumeName = "HeYingIPC"
     public static let heartbeatFileName = "heartbeat"
     public static let eventsFileName = "events.log"
+    public static let eventsOverflowFileName = "events.overflow.log"
     public static let volumeMarkerFileName = ".heying-volume"
+
+    /// 只允许清理这些由鹤影创建的文件；绝不递归删除目录或未知文件。
+    public static let ownedFileNames: Set<String> = [
+        heartbeatFileName,
+        eventsFileName,
+        eventsOverflowFileName,
+        volumeMarkerFileName,
+        ".metadata_never_index"
+    ]
 
     /// 生产环境固定挂载点：~/Library/Caches/com.honlnk.heying/ipc
     /// 刻意不放在 ~/Library/Rime，避免被鼠须管的「同步用户资料」扫描。

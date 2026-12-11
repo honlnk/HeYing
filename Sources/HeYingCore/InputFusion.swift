@@ -136,8 +136,13 @@ public struct InputFusion: Sendable {
         return configuration.blacklist.contains(frontmostBundleID)
     }
 
+    /// 超过该时长没有任何 Rime 事件，视为插件失活；避免插件崩溃后仍显示「已连接」。
+    public static let rimeLivenessTimeout: TimeInterval = 60
+
     public var rimeConnected: Bool {
-        rimePluginInstalled && rimeSessionActive && !paused
+        guard rimePluginInstalled, rimeSessionActive, !paused else { return false }
+        guard let lastRimeEventAt else { return false }
+        return now - lastRimeEventAt <= Self.rimeLivenessTimeout
     }
 
     public var state: PanelState {
@@ -235,7 +240,12 @@ public struct InputFusion: Sendable {
             highlights.keyDown(id, at: event.timestamp)
         }
         if event.isRepeat {
-            return
+            // 长按退格需要连续回退；其他按键的重复只保留高亮，不做二次编码。
+            if case .backspace = event.key {
+                // continue
+            } else {
+                return
+            }
         }
         if case .modifier = event.key {
             return
@@ -374,10 +384,10 @@ public struct InputFusion: Sendable {
 
         switch event.kind {
         case .hello:
-            applyRimeUpdate(event, markActivity: false)
+            applyRimeUpdate(event)
             revision += 1
         case .update:
-            applyRimeUpdate(event, markActivity: true)
+            applyRimeUpdate(event)
             revision += 1
         case .option:
             revision += 1
@@ -387,15 +397,19 @@ public struct InputFusion: Sendable {
         }
     }
 
-    private mutating func applyRimeUpdate(_ event: RimeWireEvent, markActivity: Bool) {
+    private mutating func applyRimeUpdate(_ event: RimeWireEvent) {
         let code = event.code
         if code.isEmpty {
+            // 已经出现过的真实上屏（含标点）在这里收尾：Rime 清空组合即表示一段输入结束。
+            let hadCommittedPiece = session.current.pieces.contains {
+                $0.origin == .rimeCommit || $0.origin == .punctuation
+            }
             session.applyRimeComposition(selectedKeys: "", selectedText: "", remainingCode: "")
+            if hadCommittedPiece && session.currentHasContent {
+                session.endParagraph()
+            }
             hint.syncPendingKeyCount(0)
             hint.setParagraphActive(session.currentHasContent)
-            if markActivity, session.currentHasContent {
-                hint.markActivity(at: event.receivedAt)
-            }
             return
         }
 
@@ -410,9 +424,7 @@ public struct InputFusion: Sendable {
         hint.syncPendingKeyCount(remaining.count)
         hint.setParagraphActive(session.currentHasContent)
 
-        if markActivity {
-            hint.markActivity(at: event.receivedAt)
-        }
+        // 提示计时只由物理按键推进；Rime 的回显更新不能重置卡顿计时，否则永远等不到提示。
         if remaining.count > 0,
            remaining.count % 2 == 0,
            let unit = session.current.pendingUnits.last,
@@ -427,12 +439,58 @@ public struct InputFusion: Sendable {
             hint.setParagraphActive(session.currentHasContent)
             return
         }
-        session.commitRime(text: event.text, code: event.code)
-        session.endParagraph()
-        hint.setParagraphActive(false)
+
+        let code = normalizeCode(event.code)
+        let provisional = session.current.pieces.filter(\.isProvisional)
+        var committedKeys = code
+        var remaining = ""
+
+        if let exact = provisional.last(where: {
+            !$0.keys.isEmpty && !event.text.isEmpty && $0.text == event.text
+        }) {
+            // 上屏文字正是之前已选的候选：沿用它的编码前缀，剩余编码按 Rime 的
+            // 上报口径推导，避免把整串编码都算进已上屏部分。
+            committedKeys = exact.keys
+            if code.hasPrefix(exact.keys) {
+                remaining = String(code.dropFirst(exact.keys.count))
+            } else if !code.isEmpty {
+                // commit 事件直接携带的就是剩余编码。
+                remaining = code
+            }
+        } else if !code.isEmpty, !event.text.isEmpty {
+            let units = Flypy.decode(code: code)
+            let occupiesWholeCode = units.reduce(0) { $0 + $1.code.count } == code.count
+            if occupiesWholeCode,
+               units.allSatisfy(\.isComplete),
+               units.count > 1,
+               event.text.count > 0,
+               event.text.count < units.count {
+                // 只上屏了前几个音节：锁定对应编码，剩余部分继续留在当前段。
+                let prefixKeys = units.prefix(event.text.count).map(\.code).joined()
+                if code.hasPrefix(prefixKeys) {
+                    committedKeys = prefixKeys
+                    remaining = String(code.dropFirst(prefixKeys.count))
+                }
+            }
+        }
+
+        session.commitRime(text: event.text, code: committedKeys)
+        if !remaining.isEmpty {
+            session.setPendingKeys(remaining)
+        }
         suppressRime = false
         lastCommitCode = event.code
         lastCommitAt = event.receivedAt
+
+        if event.code.isEmpty {
+            // 标点或没有任何剩余编码的直接上屏：Rime 不会再有组合更新，立即收尾。
+            session.endParagraph()
+            hint.setParagraphActive(false)
+        } else {
+            // 非空编码可能只是部分上屏：先保留当前段，等后续 update 报告剩余编码，
+            // 或在 update 清空组合时由 applyRimeUpdate 统一归档。
+            hint.setParagraphActive(session.currentHasContent)
+        }
     }
 
     // MARK: - Environment
@@ -559,5 +617,9 @@ public struct InputFusion: Sendable {
 
     private mutating func lastNow(_ value: TimeInterval) {
         if value > now { now = value }
+    }
+
+    private func normalizeCode(_ code: String) -> String {
+        code.lowercased().filter { $0.isASCII && $0.isLetter }
     }
 }

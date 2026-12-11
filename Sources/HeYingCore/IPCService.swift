@@ -6,16 +6,19 @@ public final class IPCService: @unchecked Sendable {
     public let disk: RAMDiskManager
     public let reader: IPCEventReader
 
-    public var onEvents: (([RimeWireEvent]) -> Void)?
+    public var onEvents: (([RimeWireEvent], Int) -> Void)?
     public var onError: ((Error) -> Void)?
 
     private let queue = DispatchQueue(label: "com.honlnk.heying.ipc.service")
     private var heartbeatTimer: DispatchSourceTimer?
     private var started = false
+    private var sessionGeneration = 0
 
     public var mountPoint: URL { disk.mountPoint }
     public var isRunning: Bool { queue.sync { started } }
     public var isMounted: Bool { disk.isMounted }
+    /// 当前采集代际。暂停 / 重启会递增，用于丢弃上一代遗留的异步事件。
+    public var activeGeneration: Int { queue.sync { sessionGeneration } }
 
     public init(disk: RAMDiskManager = .production()) {
         self.disk = disk
@@ -25,23 +28,23 @@ public final class IPCService: @unchecked Sendable {
     public func start() throws {
         try queue.sync {
             guard !started else { return }
-            try disk.mount()
-            try disk.clearContents()
-            try disk.writeHeartbeat()
-            started = true
-            reader.start { [weak self] events in
-                self?.onEvents?(events)
+            do {
+                try activateLocked()
+            } catch {
+                // 启动失败必须回滚半挂载状态，不能留下一个“看似运行”的空壳。
+                reader.stop()
+                try? disk.unmount()
+                throw error
             }
-            startHeartbeatTimer()
         }
     }
 
     public func stop() {
         queue.sync {
-            heartbeatTimer?.cancel()
-            heartbeatTimer = nil
+            stopHeartbeatTimer()
             reader.stop()
             started = false
+            sessionGeneration += 1
             try? disk.clearContents()
             do {
                 try disk.unmount()
@@ -52,27 +55,41 @@ public final class IPCService: @unchecked Sendable {
     }
 
     /// 系统休眠唤醒或监听恢复时调用：重新校验并恢复挂载与心跳。
+    /// 失败时保留心跳定时器，由后台心跳继续重试，避免一次瞬时失败让采集永久停摆。
     public func restart() throws {
         try queue.sync {
-            started = false
-            heartbeatTimer?.cancel()
-            heartbeatTimer = nil
+            stopHeartbeatTimer()
             reader.stop()
-            if isMountedInternal() {
-                try? disk.clearContents()
+            started = false
+            sessionGeneration += 1
+            do {
+                try activateLocked()
+            } catch {
+                try? disk.unmount()
+                startHeartbeatTimer()
+                throw error
             }
-            try disk.mount()
-            try disk.clearContents()
-            try disk.writeHeartbeat()
-            started = true
-            reader.start { [weak self] events in
-                self?.onEvents?(events)
-            }
+        }
+    }
+
+    private func activateLocked() throws {
+        try disk.mount()
+        try disk.clearContents()
+        reader.resetCursor()
+        try disk.writeHeartbeat()
+        started = true
+        sessionGeneration += 1
+        let generation = sessionGeneration
+        reader.start { [weak self] events in
+            self?.onEvents?(events, generation)
+        }
+        if heartbeatTimer == nil {
             startHeartbeatTimer()
         }
     }
 
     private func startHeartbeatTimer() {
+        guard heartbeatTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 2, repeating: 2, leeway: .milliseconds(200))
         timer.setEventHandler { [weak self] in
@@ -82,8 +99,17 @@ public final class IPCService: @unchecked Sendable {
         heartbeatTimer = timer
     }
 
+    private func stopHeartbeatTimer() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+    }
+
     private func heartbeatTick() {
-        guard started else { return }
+        guard started else {
+            // 服务仍被期望运行（定时器还在），尝试从挂载丢失中恢复。
+            try? recoverLocked()
+            return
+        }
         do {
             if !isMountedInternal() {
                 try recoverLocked()
@@ -98,11 +124,12 @@ public final class IPCService: @unchecked Sendable {
 
     private func recoverLocked() throws {
         reader.stop()
-        try disk.mount()
-        try disk.clearContents()
-        try disk.writeHeartbeat()
-        reader.start { [weak self] events in
-            self?.onEvents?(events)
+        started = false
+        do {
+            try activateLocked()
+        } catch {
+            try? disk.unmount()
+            throw error
         }
     }
 

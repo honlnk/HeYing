@@ -151,12 +151,63 @@ struct InputFusionTests {
 
         let snapshot = fusion.handle(.rime(commit("鹤影", code: "heyk", at: 12)))
         #expect(snapshot.paragraphs.count == 1)
+        // 非空编码的 commit 先保留当前段，等 Rime 清空组合的 update 再归档。
+        #expect(snapshot.currentParagraphID != nil)
         current = snapshot.paragraphs[0]
         columns = current.columns()
         #expect(columns.map(\.text) == ["鹤", "影"])
         #expect(columns.map(\.pinyin) == ["he", "ying"])
         #expect(snapshot.paragraphs.last?.pendingKeys == "")
-        #expect(snapshot.currentParagraphID == nil)
+
+        let closed = fusion.handle(.rime(update("", at: 12.1)))
+        #expect(closed.currentParagraphID == nil)
+        #expect(closed.paragraphs.count == 1)
+        #expect(closed.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
+    }
+
+    @Test("部分上屏：提交前缀与剩余编码留在同一段，最终合并归档")
+    func incrementalCommitsStayInSameParagraph() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        type("heyk", into: &fusion)
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 11)))
+        let paragraphID = fusion.session.current.id
+
+        // 只提交“鹤”，剩余 yk 仍留在 Rime 组合中。
+        let partial = fusion.handle(.rime(commit("鹤", code: "heyk", at: 12)))
+        #expect(partial.paragraphs.count == 1)
+        #expect(partial.currentParagraphID == paragraphID)
+        var columns = partial.paragraphs[0].columns()
+        #expect(columns.map(\.text) == ["鹤", ""])
+        #expect(columns.map(\.pinyin) == ["he", "ying"])
+        #expect(partial.paragraphs[0].pendingKeys == "yk")
+
+        _ = fusion.handle(.rime(update("yk", at: 12.5)))
+        let second = fusion.handle(.rime(commit("影", code: "yk", at: 13)))
+        #expect(second.currentParagraphID == paragraphID)
+        #expect(second.paragraphs.count == 1)
+        columns = second.paragraphs[0].columns()
+        #expect(columns.map(\.text) == ["鹤", "影"])
+        #expect(columns.map(\.pinyin) == ["he", "ying"])
+
+        // Rime 清空组合：整段一次性归档，不会拆成两张卡片。
+        let closed = fusion.handle(.rime(update("", at: 13.1)))
+        #expect(closed.currentParagraphID == nil)
+        #expect(closed.paragraphs.count == 1)
+        #expect(closed.paragraphs[0].pieces.count == 2)
+    }
+
+    @Test("完整上屏后新组合进入新的卡片")
+    func commitThenNewCompositionStartsNewParagraph() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("hc", at: 2)))
+        _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
+        _ = fusion.handle(.rime(update("", at: 3.1)))
+
+        let next = fusion.handle(.rime(update("ni", at: 4)))
+        #expect(next.paragraphs.count == 2)
+        #expect(next.paragraphs.last?.pendingKeys == "ni")
     }
 
     @Test("启动时 Rime 已在输入中途：跳过残缺段落")
@@ -173,6 +224,47 @@ struct InputFusionTests {
         let committed = fusion.handle(.rime(commit("好", code: "hc", at: 12)))
         #expect(committed.paragraphs.count == 1)
         #expect(committed.paragraphs[0].pieces.first?.text == "好")
+    }
+
+    @Test("长按退格连续回退，重复字母不重复入队")
+    func repeatedBackspaceRemovesMultipleKeys() {
+        var fusion = makeFusion()
+        type("heyk", into: &fusion)
+
+        press(&fusion, letter("x"), at: 10.9, isRepeat: true)
+        #expect(fusion.session.pendingKeys == "heyk")
+
+        press(&fusion, .backspace, at: 11, isRepeat: true)
+        #expect(fusion.session.pendingKeys == "hey")
+        press(&fusion, .backspace, at: 11.1, isRepeat: true)
+        #expect(fusion.session.pendingKeys == "he")
+    }
+
+    @Test("Rime 回显更新不重置卡顿计时")
+    func rimeUpdateDoesNotResetStutterTimer() {
+        var fusion = makeFusion(hintMode: .stutter, threshold: 1.5)
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("", at: 2)))
+
+        _ = press(&fusion, letter("h"), at: 10)
+        _ = fusion.handle(.rime(update("h", at: 11.4)))
+        let snapshot = fusion.handle(.tick(now: 11.5))
+        #expect(snapshot.hintsVisible)
+    }
+
+    @Test("Rime 长时间无事件后判定失活，新事件恢复连接")
+    func rimeLivenessTimeout() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        #expect(fusion.rimeConnected)
+
+        _ = fusion.handle(.tick(now: 1 + InputFusion.rimeLivenessTimeout + 0.1))
+        #expect(!fusion.rimeConnected)
+        #expect(fusion.state == .rimeDisconnected)
+
+        _ = fusion.handle(.rime(update("hc", at: 100)))
+        #expect(fusion.rimeConnected)
+        #expect(fusion.state == .normal)
     }
 
     @Test("刚连接时单键更新不被误判为半截输入")
@@ -449,6 +541,7 @@ struct InputFusionTests {
         for index in 0..<4 {
             _ = fusion.handle(.rime(update("hc", at: Double(index * 2 + 2))))
             _ = fusion.handle(.rime(commit("第\(index)段", code: "hc", at: Double(index * 2 + 3))))
+            _ = fusion.handle(.rime(update("", at: Double(index * 2) + 3.1)))
         }
         let snapshot = fusion.snapshot()
         #expect(snapshot.paragraphs.count == 2)
@@ -463,8 +556,12 @@ struct InputFusionTests {
         _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
         let snapshot = fusion.handle(.rime(update("hc", at: 3.1)))
         #expect(snapshot.paragraphs.count == 1)
-        #expect(snapshot.currentParagraphID == nil)
+        #expect(snapshot.currentParagraphID != nil)
         #expect(fusion.session.pendingKeys == "")
+
+        let closed = fusion.handle(.rime(update("", at: 3.2)))
+        #expect(closed.currentParagraphID == nil)
+        #expect(closed.paragraphs.count == 1)
     }
 
     @Test("插件卸载后回到未连接状态并清空当前段")

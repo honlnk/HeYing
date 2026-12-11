@@ -13,14 +13,30 @@ package.path = luaDir .. "/?.lua;" .. package.path
 local plugin = require("heying_notifier")
 
 local function notifier()
-  local n = {}
+  local n = { callbacks = {} }
   function n:connect(callback)
-    self.callback = callback
+    table.insert(self.callbacks, callback)
     return {
       disconnect = function()
-        self.callback = nil
+        for index, current in ipairs(self.callbacks) do
+          if current == callback then
+            table.remove(self.callbacks, index)
+            break
+          end
+        end
       end
     }
+  end
+  function n:fire(...)
+    local arguments = { ... }
+    -- 复制一份，避免回调内断开连接时扰动遍历。
+    local snapshot = {}
+    for index, callback in ipairs(self.callbacks) do
+      snapshot[index] = callback
+    end
+    for _, callback in ipairs(snapshot) do
+      callback(table.unpack(arguments))
+    end
   end
   return n
 end
@@ -82,19 +98,19 @@ local function fire_update(code, ascii, selected, consumed)
   else
     set_composition(nil)
   end
-  context.update_notifier.callback(context)
+  context.update_notifier:fire(context)
 end
 
 local function fire_commit(text, code, ascii)
   context.input = code or ""
   context.ascii = ascii and true or false
   context.commit_text = text or ""
-  context.commit_notifier.callback(context)
+  context.commit_notifier:fire(context)
 end
 
 local function fire_option(ascii)
   context.ascii = ascii and true or false
-  context.option_update_notifier.callback(context, "ascii_mode")
+  context.option_update_notifier:fire(context, "ascii_mode")
 end
 
 plugin.init(env)
@@ -109,6 +125,10 @@ elseif mode == "burst" then
   for _ = 1, 800 do
     fire_commit("鹤影", "heyk", false)
   end
+elseif mode == "double-init" then
+  -- 模拟重复部署 / 重复初始化；未断开旧 notifier 时同一次提交会被上报两次。
+  plugin.init(env)
+  fire_commit("鹤影", "heyk", false)
 elseif mode == "hello-only" then
   -- init 已经写入 hello；不再触发其他事件。
 else

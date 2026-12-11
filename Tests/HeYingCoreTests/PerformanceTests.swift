@@ -22,6 +22,85 @@ struct PerformanceTests {
         #expect(average < 0.030, "平均耗时 \(average * 1000)ms")
     }
 
+    @Test("按键到三栏快照（含列对齐生成）平均低于 30ms")
+    func keyToSnapshotLatency() {
+        var fusion = InputFusion(now: 0)
+        let letters = Array("heyksdxyhc")
+        let start = Date()
+        var generatedColumns = 0
+        for index in 0..<200 {
+            let character = letters[index % letters.count]
+            let event = PhysicalKeyEvent(
+                key: .letter(character),
+                isDown: true,
+                timestamp: Double(index) * 0.001
+            )
+            _ = fusion.handle(.keyDown(event))
+            let snapshot = fusion.snapshot()
+            generatedColumns += snapshot.paragraphs.last?.columns().count ?? 0
+        }
+        let average = Date().timeIntervalSince(start) / 200
+        #expect(generatedColumns > 0)
+        #expect(average < 0.030, "平均耗时 \(average * 1000)ms")
+    }
+
+    @Test("Rime 上屏写入到第三栏快照低于 100ms")
+    func ipcToThirdColumnLatency() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("heying-third-column-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let volume = "HT" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))
+        let disk = RAMDiskManager(configuration: RAMDiskConfiguration(
+            mountPoint: home.appendingPathComponent("ipc", isDirectory: true),
+            volumeName: volume,
+            sizeBytes: 2 * 1024 * 1024
+        ))
+        defer {
+            try? disk.unmount()
+            try? FileManager.default.removeItem(at: home)
+        }
+
+        try disk.mount()
+        try disk.writeHeartbeat()
+        #expect(FileManager.default.createFile(atPath: disk.eventsFileURL.path, contents: nil))
+
+        let box = LatencyBox()
+        let semaphore = DispatchSemaphore(value: 0)
+        let reader = IPCEventReader(fileURL: disk.eventsFileURL)
+        defer { reader.stop() }
+
+        var fusion = InputFusion(now: 0)
+        reader.start { events in
+            for event in events {
+                _ = fusion.handle(.rime(event))
+            }
+            let snapshot = fusion.snapshot()
+            let visible = snapshot.paragraphs.contains { paragraph in
+                paragraph.pieces.contains { $0.text == "鹤影" }
+            }
+            guard visible else { return }
+            box.record(Date().timeIntervalSince(box.startedAt))
+            semaphore.signal()
+        }
+
+        let event = RimeWireEvent(
+            kind: .commit,
+            timestamp: 1,
+            code: "heyk",
+            text: "鹤影",
+            receivedAt: 1
+        )
+        box.startedAt = Date()
+        let handle = try FileHandle(forWritingTo: disk.eventsFileURL)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(RimeEventCodec.encode(event).utf8))
+        try handle.close()
+
+        #expect(semaphore.wait(timeout: .now() + 1.0) == .success)
+        let latency = box.latency ?? 1.0
+        #expect(latency < 0.100, "从写入到第三栏快照耗时 \(latency * 1000)ms")
+    }
+
     @Test("内存盘写入到 Swift 接收回调低于 100ms")
     func ipcWriteToCallbackLatency() throws {
         let home = FileManager.default.temporaryDirectory

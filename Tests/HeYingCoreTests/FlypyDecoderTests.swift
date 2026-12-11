@@ -7,7 +7,9 @@ struct FlypyDecoderTests {
 
     @Test("合法音节表约 410 个且包含关键特殊音节")
     func syllableTable() {
-        #expect(Flypy.syllableList.count == 409)
+        #expect(Flypy.syllableList.count == 411)
+        #expect(Flypy.legalSyllableSet.contains("den"))
+        #expect(Flypy.legalSyllableSet.contains("tei"))
         #expect(Flypy.legalSyllableSet.contains("lü"))
         #expect(Flypy.legalSyllableSet.contains("nü"))
         #expect(Flypy.legalSyllableSet.contains("lüe"))
@@ -36,8 +38,8 @@ struct FlypyDecoderTests {
                 }
             }
         }
-        #expect(validCodes == 408)
-        #expect(produced.count == 408)
+        #expect(validCodes == 410)
+        #expect(produced.count == 410)
         // 唯一不可达的合法音节是口语字「咯 lo」，它与「罗 luo」共用 lo 编码。
         #expect(Flypy.legalSyllableSet.subtracting(produced) == ["lo"])
     }
@@ -59,6 +61,7 @@ struct FlypyDecoderTests {
             ("jl", "jiang"), ("ql", "qiang"), ("xl", "xiang"),
             ("lk", "ling"), ("dk", "ding"), ("jk", "jing"),
             ("rx", "rua"), ("uw", "shei"), ("vw", "zhei"), ("kw", "kei"),
+            ("df", "den"), ("tw", "tei"),
             ("lo", "luo"), ("yo", "yo"), ("mo", "mo"), ("do", "duo")
         ]
         for (code, expected) in cases {

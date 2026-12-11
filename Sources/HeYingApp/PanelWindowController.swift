@@ -13,6 +13,8 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
     private var saveTask: Task<Void, Never>?
     private var applyingSettings = false
     private var lastTargetDisplayID: UInt32?
+    /// 目标显示器曾经掉线；重新接入时自动把面板送回目标屏。
+    private var targetDisplayWasUnavailable = false
 
     var onOpenSettings: (() -> Void)?
 
@@ -110,11 +112,13 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
             if isUsable(frame: frame) {
                 panel.setFrame(clampedSize(frame, on: screen(containing: frame)), display: false)
                 lastTargetDisplayID = settings.targetDisplayID
+                targetDisplayWasUnavailable = !isTargetDisplayAvailable()
                 return
             }
         }
         placeOnPreferredScreen(panel)
         lastTargetDisplayID = settings.targetDisplayID
+        targetDisplayWasUnavailable = !isTargetDisplayAvailable()
     }
 
     private func applyWindowSettings() {
@@ -131,9 +135,11 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
         if desiredTarget != lastTargetDisplayID {
             placeOnPreferredScreen(panel)
             lastTargetDisplayID = desiredTarget
+            targetDisplayWasUnavailable = !isTargetDisplayAvailable()
         } else if !isUsable(frame: panel.frame) {
             placeOnPreferredScreen(panel)
             lastTargetDisplayID = desiredTarget
+            targetDisplayWasUnavailable = !isTargetDisplayAvailable()
         }
     }
 
@@ -224,10 +230,22 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
 
     private func handleScreenChange() {
         guard let panel else { return }
-        if !isUsable(frame: panel.frame) {
+        let targetAvailable = isTargetDisplayAvailable()
+        if !targetAvailable {
+            targetDisplayWasUnavailable = true
+        } else if targetDisplayWasUnavailable {
+            // 目标显示器重新接入：即使面板 frame 仍“可用”，也主动送回目标屏。
             placeOnPreferredScreen(panel)
-            lastTargetDisplayID = settingsStore.settings.targetDisplayID
+            targetDisplayWasUnavailable = false
+        } else if !isUsable(frame: panel.frame) {
+            placeOnPreferredScreen(panel)
         }
+        lastTargetDisplayID = settingsStore.settings.targetDisplayID
+    }
+
+    private func isTargetDisplayAvailable() -> Bool {
+        guard let target = settingsStore.settings.targetDisplayID else { return true }
+        return NSScreen.screens.contains { displayID(for: $0) == target }
     }
 
     private func scheduleFrameSave() {

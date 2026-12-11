@@ -33,6 +33,8 @@ final class AppController: ObservableObject {
     private var started = false
     private var lastRegisteredHotkey: KeyCombo?
     private var hasRegisteredHotkey = false
+    /// 当前是否允许采集。与 fusion 的 paused/blacklisted 同步，作为异步事件的同步闸门。
+    private var isCollecting = false
 
     init(
         settingsStore: SettingsStore = SettingsStore(),
@@ -93,6 +95,7 @@ final class AppController: ObservableObject {
     func stop() {
         guard started else { return }
         started = false
+        isCollecting = false
         tickTimer?.invalidate()
         tickTimer = nil
         settingsCancellable?.cancel()
@@ -127,6 +130,8 @@ final class AppController: ObservableObject {
 
     func pauseMonitoring() {
         guard !fusion.paused else { return }
+        // 先同步关闸，再停止监听与 IPC，避免停止过程中排队的事件再进入状态机。
+        isCollecting = false
         keyMonitor.stop()
         stopIPC()
         publish(fusion.handle(.pause), force: true)
@@ -153,6 +158,16 @@ final class AppController: ObservableObject {
         if permission.isGranted {
             handlePermission(granted: true)
         }
+    }
+
+    /// 监听创建失败后的手动重试入口，避免只能重启应用。
+    func retryMonitoring() {
+        guard permissionGranted else {
+            requestInputMonitoringPermission()
+            return
+        }
+        tapError = nil
+        startMonitoring()
     }
 
     func installRimePlugin() throws -> RimeInstallResult {
@@ -194,21 +209,32 @@ final class AppController: ObservableObject {
         }
         keyMonitor.onKeyEvent = { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.isCollecting else { return }
                 let fusionEvent: FusionEvent = event.isDown ? .keyDown(event) : .keyUp(event)
                 self.publish(self.fusion.handle(fusionEvent))
             }
         }
         keyMonitor.onMouseClick = { [weak self] in
             MainActor.assumeIsolated {
-                guard let self else { return }
+                guard let self, self.isCollecting else { return }
                 self.publish(self.fusion.handle(.mouseClicked))
             }
         }
         frontmostMonitor.onChange = { [weak self] bundleID in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.publish(self.fusion.handle(.frontmostAppChanged(bundleID)))
+                let wasBlacklisted = self.fusion.blacklisted
+                let snapshot = self.fusion.handle(.frontmostAppChanged(bundleID))
+                self.publish(snapshot)
+                let nowBlacklisted = self.fusion.blacklisted
+                if nowBlacklisted && !wasBlacklisted {
+                    // 黑名单应用内必须真正停止采集：按键监听、内存盘与 Rime 事件全部断开。
+                    self.isCollecting = false
+                    self.keyMonitor.stop()
+                    self.stopIPC()
+                } else if wasBlacklisted && !nowBlacklisted {
+                    self.startMonitoring()
+                }
             }
         }
         inputSourceMonitor.onChange = { [weak self] isSquirrel in
@@ -222,10 +248,10 @@ final class AppController: ObservableObject {
                 self?.togglePause()
             }
         }
-        ipcService.onEvents = { [weak self] events in
+        ipcService.onEvents = { [weak self] events, generation in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    self?.handleRimeEvents(events)
+                    self?.handleRimeEvents(events, generation: generation)
                 }
             }
         }
@@ -238,8 +264,17 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func handleRimeEvents(_ events: [RimeWireEvent]) {
+    private func handleRimeEvents(_ events: [RimeWireEvent], generation: Int) {
         guard !events.isEmpty else { return }
+        // 异步事件必须同时通过同步闸门、环境闸门与代际校验：
+        // 暂停 / 黑名单 / 权限丢失期间到达的事件一律丢弃；上一代 IPC 的残留事件也不能穿透重启。
+        guard isCollecting,
+              !fusion.paused,
+              !fusion.blacklisted,
+              permissionGranted,
+              generation == ipcService.activeGeneration else {
+            return
+        }
         var latest = fusion.snapshot()
         for event in events {
             latest = fusion.handle(.rime(event))
@@ -258,6 +293,7 @@ final class AppController: ObservableObject {
                 startMonitoring()
             }
         } else {
+            isCollecting = false
             keyMonitor.stop()
             stopIPC()
             publish(fusion.handle(.permissionChanged(granted: false)), force: true)
@@ -267,9 +303,10 @@ final class AppController: ObservableObject {
     // MARK: - Monitoring lifecycle
 
     private func startMonitoring() {
-        guard permissionGranted, !fusion.paused else { return }
+        guard permissionGranted, !fusion.paused, !fusion.blacklisted else { return }
         if !keyMonitor.isRunning {
             if !keyMonitor.start() {
+                isCollecting = false
                 tapError = "无法创建键盘监听，请检查「输入监控」权限。"
                 _ = fusion.handle(.permissionChanged(granted: false))
                 publish(fusion.snapshot(), force: true)
@@ -277,10 +314,11 @@ final class AppController: ObservableObject {
             }
         }
         tapError = nil
+        isCollecting = true
         startIPC(restart: false)
     }
 
-    private func startIPC(restart: Bool) {
+    private func startIPC(restart: Bool, attempt: Int = 0) {
         ipcGeneration += 1
         let generation = ipcGeneration
         let service = ipcService
@@ -299,6 +337,14 @@ final class AppController: ObservableObject {
                     self.publish(self.fusion.snapshot(), force: true)
                 }
             } catch {
+                // 首次失败先短延迟重试一次；内存盘偶发 resource busy 不应让采集永久停摆。
+                if attempt < 1 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                        guard let self, generation == self.ipcGeneration else { return }
+                        self.startIPC(restart: restart, attempt: attempt + 1)
+                    }
+                    return
+                }
                 DispatchQueue.main.async {
                     guard generation == self.ipcGeneration else { return }
                     self.ipcError = error.localizedDescription
@@ -361,12 +407,17 @@ final class AppController: ObservableObject {
         inputSourceMonitor.refresh()
         frontmostMonitor.refresh()
         publish(fusion.handle(.wake), force: true)
-        guard permissionGranted, !fusion.paused else { return }
+        guard permissionGranted, !fusion.paused, !fusion.blacklisted else {
+            isCollecting = false
+            return
+        }
         keyMonitor.stop()
         if !keyMonitor.start() {
+            isCollecting = false
             tapError = "休眠唤醒后无法恢复键盘监听。"
             return
         }
+        isCollecting = true
         startIPC(restart: true)
     }
 

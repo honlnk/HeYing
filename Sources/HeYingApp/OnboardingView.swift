@@ -12,6 +12,7 @@ struct OnboardingView: View {
     @State private var screens: [DisplayOption] = DisplayCatalog.current()
     @State private var rimeMessage: String?
     @State private var rimeMessageIsError = false
+    @State private var finishError: String?
 
     var body: some View {
         ZStack {
@@ -151,6 +152,19 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+
+                if let tapError = controller.tapError {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(tapError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("重试监听") {
+                            controller.retryMonitoring()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
             }
         }
     }
@@ -270,6 +284,12 @@ struct OnboardingView: View {
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .padding(.top, 3)
+                if let finishError {
+                    Text(finishError)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -300,18 +320,28 @@ struct OnboardingView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .disabled(controller.tapError != nil)
             } else {
                 Button(flow.step == .permission && !controller.permissionGranted ? "等待授权" : "继续") {
                     flow.advance(permissionGranted: controller.permissionGranted)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(flow.step == .permission && !controller.permissionGranted)
+                .disabled(flow.step == .permission && (!controller.permissionGranted || controller.tapError != nil))
                 .keyboardShortcut(.defaultAction)
             }
         }
     }
 
     private func finish() {
+        guard controller.permissionGranted else {
+            finishError = "尚未获得「输入监控」权限，鹤影无法接收按键。请先完成授权。"
+            return
+        }
+        guard controller.tapError == nil else {
+            finishError = "键盘监听尚未建立。请回到上一步点击「重试监听」，成功后即可开始。"
+            return
+        }
+        finishError = nil
         settingsStore.update {
             $0.targetDisplayID = selectedDisplayID
             $0.hasCompletedOnboarding = true

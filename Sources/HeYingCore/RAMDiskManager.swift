@@ -6,6 +6,7 @@ public enum RAMDiskError: LocalizedError, Equatable {
     case commandFailed(String)
     case notMounted
     case verifyFailed(String)
+    case unsafePath(String)
 
     public var errorDescription: String? {
         switch self {
@@ -13,6 +14,7 @@ public enum RAMDiskError: LocalizedError, Equatable {
         case .commandFailed(let message): return message
         case .notMounted: return "鹤影内存交换盘尚未挂载"
         case .verifyFailed(let message): return "内存盘校验失败：\(message)"
+        case .unsafePath(let message): return "内存盘路径不安全：\(message)"
         }
     }
 }
@@ -67,9 +69,14 @@ public final class RAMDiskManager {
             try ensureParentDirectory()
 
             if isMounted {
-                if fileManager.fileExists(atPath: markerURL.path),
-                   let staleDevice = storedDevice() {
-                    _ = forceUnmount(device: staleDevice, path: mountPoint)
+                let mountedDevice = deviceMounted(at: mountPoint)
+                let markerDevice = storedDevice()
+                if let mountedDevice, let markerDevice, mountedDevice == markerDevice {
+                    _ = forceUnmount(device: markerDevice, path: mountPoint)
+                } else {
+                    throw RAMDiskError.mountPointBusy(
+                        "\(mountPoint.path) 已挂载，但无法证明是本应用创建的内存卷"
+                    )
                 }
                 if isMounted {
                     throw RAMDiskError.mountPointBusy(mountPoint.path)
@@ -104,21 +111,27 @@ public final class RAMDiskManager {
         defer { RAMDiskManager.processLock.unlock() }
         try commandQueue.sync {
             if isMounted {
+                let mountedDevice = deviceMounted(at: mountPoint)
+                let markerDevice = storedDevice()
+                if let mountedDevice, let markerDevice, mountedDevice != markerDevice {
+                    throw RAMDiskError.verifyFailed("挂载设备与鹤影卷标识不一致")
+                }
+                guard let device = markerDevice ?? attachedDevice ?? mountedDevice else {
+                    throw RAMDiskError.verifyFailed("缺少鹤影卷标识，拒绝强制卸载未知卷")
+                }
                 try? clearContents()
-                let device = storedDevice() ?? attachedDevice
                 let unmounted = forceUnmount(device: device, path: mountPoint)
                 guard unmounted else {
                     throw RAMDiskError.commandFailed("无法卸载内存盘：\(mountPoint.path)")
                 }
-                if let device {
-                    _ = try? run("/usr/bin/hdiutil", ["detach", "-force", device])
-                }
+                _ = try? run("/usr/bin/hdiutil", ["detach", "-force", device])
             }
             if let attachedDevice {
                 _ = try? run("/usr/bin/hdiutil", ["detach", "-force", attachedDevice])
             }
             attachedDevice = nil
-            try? removeRegularFilesInMountPointIfOnDisk()
+            try? removeAppOwnedFilesIfOnDisk()
+            sealMountPointAfterUnmount()
         }
     }
 
@@ -130,22 +143,9 @@ public final class RAMDiskManager {
 
     public func clearContents() throws {
         guard isMounted else { return }
-        let contents = (try? fileManager.contentsOfDirectory(
-            at: mountPoint,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )) ?? []
-        for item in contents {
-            try? fileManager.removeItem(at: item)
-        }
-        // 隐藏文件也要清掉（marker 保留给卸载流程读取设备号）。
-        let all = (try? fileManager.contentsOfDirectory(
-            at: mountPoint,
-            includingPropertiesForKeys: nil,
-            options: []
-        )) ?? []
-        for item in all where item.lastPathComponent != IPCPaths.volumeMarkerFileName {
-            try? fileManager.removeItem(at: item)
+        // 只删除鹤影自己创建的文件；不跟随符号链接，也不递归删除目录。
+        for name in IPCPaths.ownedFileNames where name != IPCPaths.volumeMarkerFileName {
+            removeOwnedFile(at: mountPoint.appendingPathComponent(name))
         }
     }
 
@@ -165,8 +165,32 @@ public final class RAMDiskManager {
 
     private func ensureParentDirectory() throws {
         let parent = mountPoint.deletingLastPathComponent()
-        try fileManager.createDirectory(at: parent, withIntermediateDirectories: true)
-        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parent.path)
+        try createSafeDirectory(parent)
+        try createSafeDirectory(mountPoint)
+    }
+
+    private func createSafeDirectory(_ url: URL) throws {
+        var info = stat()
+        if lstat(url.path, &info) == 0 {
+            let kind = info.st_mode & S_IFMT
+            guard kind == S_IFDIR else {
+                throw RAMDiskError.unsafePath("\(url.path) 不是普通目录或为符号链接")
+            }
+            guard info.st_uid == getuid() else {
+                throw RAMDiskError.unsafePath("\(url.path) 不属于当前用户")
+            }
+            return
+        }
+        guard errno == ENOENT else {
+            throw RAMDiskError.unsafePath("无法检查 \(url.path)：\(String(cString: strerror(errno)))")
+        }
+        try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == getuid() else {
+            throw RAMDiskError.unsafePath("创建后校验失败：\(url.path)")
+        }
+        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 
     private func attachRAMDevice() throws -> String {
@@ -190,13 +214,30 @@ public final class RAMDiskManager {
     private func writeMarker(device: String) throws {
         let contents = "\(device)\n\(configuration.volumeName)\n"
         try Data(contents.utf8).write(to: markerURL, options: [])
+        _ = try? run("/bin/chmod", ["600", markerURL.path])
     }
 
     private func storedDevice() -> String? {
-        guard let contents = try? String(contentsOf: markerURL, encoding: .utf8) else { return nil }
-        let first = contents.split(whereSeparator: \.isNewline).first.map(String.init)
-        guard let first, first.hasPrefix("/dev/disk") else { return nil }
-        return first
+        markerDevice(at: mountPoint)
+    }
+
+    private func markerDevice(at directory: URL) -> String? {
+        let url = directory.appendingPathComponent(IPCPaths.volumeMarkerFileName)
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG,
+              info.st_size > 0,
+              info.st_size <= 4096,
+              let contents = try? String(contentsOf: url, encoding: .utf8) else {
+            return nil
+        }
+        let lines = contents.split(whereSeparator: \.isNewline).map(String.init)
+        guard lines.count >= 2,
+              lines[1] == configuration.volumeName,
+              lines[0].hasPrefix("/dev/disk") else {
+            return nil
+        }
+        return lines[0]
     }
 
     private func cleanupStaleVolumeAtVolumesPath() throws {
@@ -204,7 +245,11 @@ public final class RAMDiskManager {
         guard fileManager.fileExists(atPath: volumePath.path), isPathMountPoint(volumePath) else {
             return
         }
-        let device = deviceMounted(at: volumePath)
+        guard let device = deviceMounted(at: volumePath),
+              markerDevice(at: volumePath) == device else {
+            // 同名外接卷不属于鹤影，绝不强制卸载。
+            return
+        }
         _ = forceUnmount(device: device, path: volumePath)
     }
 
@@ -242,24 +287,74 @@ public final class RAMDiskManager {
         return nil
     }
 
-    private func removeRegularFilesInMountPointIfOnDisk() throws {
+    private func removeAppOwnedFilesIfOnDisk() throws {
         guard fileManager.fileExists(atPath: mountPoint.path), !isMounted else { return }
-        let contents = (try? fileManager.contentsOfDirectory(
-            at: mountPoint,
-            includingPropertiesForKeys: nil,
-            options: []
-        )) ?? []
-        for item in contents {
-            try? fileManager.removeItem(at: item)
+        var info = stat()
+        guard lstat(mountPoint.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == getuid() else {
+            return
         }
+        for name in IPCPaths.ownedFileNames {
+            removeOwnedFile(at: mountPoint.appendingPathComponent(name))
+        }
+    }
+
+    /// 卸载后的关闭屏障：目录里只剩鹤影自有文件时，先删除再撤掉写权限。
+    /// 插件在心跳消失后即便仍有一次在途写入，也只能创建由本应用回收的自有文件；
+    /// 撤权后新的 `io.open(EVENTS_FILE, "a")` 会直接失败，不会在磁盘上留下输入痕迹。
+    private func sealMountPointAfterUnmount() {
+        guard fileManager.fileExists(atPath: mountPoint.path), !isMounted else { return }
+        var info = stat()
+        guard lstat(mountPoint.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFDIR,
+              info.st_uid == getuid() else {
+            return
+        }
+        let originalMode = info.st_mode & 0o7777
+
+        for _ in 0..<3 {
+            let contents = (try? fileManager.contentsOfDirectory(atPath: mountPoint.path)) ?? []
+            let hasUnknownFile = contents.contains { !IPCPaths.ownedFileNames.contains($0) }
+            guard !hasUnknownFile else {
+                // 目录里有用户文件：只保留只读权限会干扰用户，恢复原权限并退出。
+                chmod(mountPoint.path, originalMode)
+                return
+            }
+
+            for name in IPCPaths.ownedFileNames {
+                removeOwnedFile(at: mountPoint.appendingPathComponent(name))
+            }
+            // 撤掉写权限后，插件无法再创建 events.log / heartbeat。
+            chmod(mountPoint.path, 0o500)
+
+            if rmdir(mountPoint.path) == 0 {
+                return
+            }
+            // 在“删文件 → 撤权”之间被在途写入抢先创建了自有文件时再来一轮。
+            chmod(mountPoint.path, 0o700)
+        }
+        chmod(mountPoint.path, 0o500)
+    }
+
+    /// 只 unlink 鹤影已知的普通文件或符号链接本体，绝不跟随链接或递归删除目录。
+    private func removeOwnedFile(at url: URL) {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return }
+        let kind = info.st_mode & S_IFMT
+        guard kind == S_IFREG || kind == S_IFLNK else { return }
+        unlink(url.path)
     }
 
     private func isPathMountPoint(_ url: URL) -> Bool {
         var mountStat = stat()
         var parentStat = stat()
-        guard stat(url.path, &mountStat) == 0 else { return false }
+        guard lstat(url.path, &mountStat) == 0,
+              (mountStat.st_mode & S_IFMT) == S_IFDIR else {
+            return false
+        }
         let parent = url.deletingLastPathComponent()
-        guard stat(parent.path, &parentStat) == 0 else { return false }
+        guard lstat(parent.path, &parentStat) == 0 else { return false }
         return mountStat.st_dev != parentStat.st_dev
     }
 

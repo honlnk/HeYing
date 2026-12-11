@@ -12,12 +12,10 @@ local HOME = os.getenv("HOME") or ""
 local IPC_DIR = HOME .. "/Library/Caches/com.honlnk.heying/ipc"
 local HEARTBEAT_FILE = IPC_DIR .. "/heartbeat"
 local EVENTS_FILE = IPC_DIR .. "/events.log"
+local EVENTS_OVERFLOW = IPC_DIR .. "/events.overflow.log"
 local MAX_EVENTS_BYTES = 65536
-local HEARTBEAT_CHECK_INTERVAL = 2
 local HEARTBEAT_TIMEOUT = 5
 
-local cached_online = false
-local last_heartbeat_check = 0
 local connections = {}
 
 local function now()
@@ -53,19 +51,32 @@ local function read_heartbeat()
 end
 
 local function is_online()
-  local current = now()
-  if current - last_heartbeat_check < HEARTBEAT_CHECK_INTERVAL then
-    return cached_online
-  end
-  last_heartbeat_check = current
-
+  -- 每次事件都重新读取心跳，不再做跨秒缓存：
+  -- 鹤影退出时会先删除心跳并锁住挂载点，缓存会让插件在退出后继续写入。
   local heartbeat = read_heartbeat()
   if heartbeat == nil then
-    cached_online = false
     return false
   end
-  cached_online = math.abs(current - heartbeat) <= HEARTBEAT_TIMEOUT
-  return cached_online
+  return math.abs(now() - heartbeat) <= HEARTBEAT_TIMEOUT
+end
+
+-- 超过 64KB 时把当前日志原子改名为 overflow，再写新日志。
+-- 读取方会先排空并删除 overflow；它存在期间不做第二次轮转，避免覆盖未读数据。
+local function rotate_if_needed(file)
+  local size = file:seek("end") or 0
+  if size <= MAX_EVENTS_BYTES then
+    return file
+  end
+  file:close()
+
+  local pending = io.open(EVENTS_OVERFLOW, "r")
+  if pending ~= nil then
+    pending:close()
+    return io.open(EVENTS_FILE, "a")
+  end
+
+  os.rename(EVENTS_FILE, EVENTS_OVERFLOW)
+  return io.open(EVENTS_FILE, "a")
 end
 
 local function append_event(kind, code, ascii_mode, text, selected_text, consumed)
@@ -87,13 +98,9 @@ local function append_event(kind, code, ascii_mode, text, selected_text, consume
   if not file then
     return
   end
-  local size = file:seek("end") or 0
-  if size > MAX_EVENTS_BYTES then
-    file:close()
-    file = io.open(EVENTS_FILE, "w")
-    if not file then
-      return
-    end
+  file = rotate_if_needed(file)
+  if not file then
+    return
   end
   pcall(file.write, file, line)
   file:close()
@@ -202,8 +209,18 @@ local function connect(target, name, callback)
   end
 end
 
-function M.init(env)
+local function disconnect_all()
+  for _, handle in ipairs(connections) do
+    pcall(function()
+      handle:disconnect()
+    end)
+  end
   connections = {}
+end
+
+function M.init(env)
+  -- 重复部署 / 初始化时先断开旧 notifier，避免同一事件被多个回调重复上报。
+  disconnect_all()
   local ok, context = pcall(function()
     return env.engine.context
   end)
@@ -228,12 +245,7 @@ function M.init(env)
 end
 
 function M.fini()
-  for _, handle in ipairs(connections) do
-    pcall(function()
-      handle:disconnect()
-    end)
-  end
-  connections = {}
+  disconnect_all()
 end
 
 function M.func(_key, _env)

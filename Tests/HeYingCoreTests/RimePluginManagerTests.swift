@@ -198,6 +198,147 @@ struct RimePluginManagerTests {
         #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
     }
 
+    @Test("配置文件无法解码时拒绝安装，绝不当作空文件覆盖")
+    func unreadableConfigurationFailsClosed() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let invalid = Data([0xFF, 0xFE, 0x00, 0x81, 0x40])
+        try invalid.write(to: environment.custom)
+        do {
+            _ = try environment.manager.install()
+            Issue.record("非 UTF-8 配置应拒绝安装")
+        } catch let error as RimePluginError {
+            guard case .configurationUnreadable = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: environment.custom) == invalid)
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+    }
+
+    @Test("备份失败时中止安装且原配置保持不变")
+    func backupFailureAbortsInstall() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let original = "patch:\n  \"menu/page_size\": 7\n"
+        try Data(original.utf8).write(to: environment.custom)
+        let backups = environment.paths.backupsDirectory
+        try FileManager.default.createDirectory(
+            at: backups.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("not a directory".utf8).write(to: backups)
+
+        do {
+            _ = try environment.manager.install()
+            Issue.record("备份目录不可用时应中止安装")
+        } catch let error as RimePluginError {
+            guard case .backupFailed = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        #expect(try String(contentsOf: environment.custom, encoding: .utf8) == original)
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+    }
+
+    @Test("安装清单记录哈希，卸载后移除")
+    func installManifestLifecycle() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let result = try environment.manager.install()
+        let manifest = try #require(environment.manager.installedManifest())
+        #expect(manifest.schemaID == "double_pinyin_flypy")
+        #expect(manifest.configurationPath == result.configurationPath.path)
+        let pluginData = try Data(contentsOf: environment.paths.pluginFileURL)
+        #expect(manifest.pluginSHA256 == sha256(pluginData))
+        let configData = try Data(contentsOf: result.configurationPath)
+        #expect(manifest.configurationSHA256 == sha256(configData))
+
+        _ = try environment.manager.uninstall()
+        #expect(environment.manager.installedManifest() == nil)
+        #expect(!FileManager.default.fileExists(atPath: environment.manager.installedManifestURL.path))
+    }
+
+    @Test("插件安装后被修改时拒绝自动卸载")
+    func uninstallRefusesModifiedPlugin() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        _ = try environment.manager.install()
+        let installed = try Data(contentsOf: environment.paths.pluginFileURL)
+        try Data("-- user edit\n".utf8).write(to: environment.paths.pluginFileURL)
+
+        do {
+            _ = try environment.manager.uninstall()
+            Issue.record("插件被修改后不应自动删除")
+        } catch let error as RimePluginError {
+            guard case .installedFileModified = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        #expect(FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+        #expect(environment.manager.installedManifest() != nil)
+
+        // 恢复原内容后可以正常卸载。
+        try installed.write(to: environment.paths.pluginFileURL)
+        _ = try environment.manager.uninstall()
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+    }
+
+    @Test("卸载只移除带标记的注入块，保留用户同名文本")
+    func uninstallPreservesUserTextThatLooksLikeMarker() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let userContent = """
+        # 我的笔记：[HeYing] 处理器的说明
+        patch:
+          "menu/page_size": 9
+          # lua_processor@*heying_notifier 是插件入口
+        """
+        try Data(userContent.utf8).write(to: environment.custom)
+        _ = try environment.manager.install()
+
+        let installed = try String(contentsOf: environment.custom, encoding: .utf8)
+        #expect(installed.contains("lua_processor@*heying_notifier"))
+        #expect(installed.contains("[HeYing] begin"))
+
+        _ = try environment.manager.uninstall()
+        let remaining = try String(contentsOf: environment.custom, encoding: .utf8)
+        #expect(remaining.contains("# 我的笔记：[HeYing] 处理器的说明"))
+        #expect(remaining.contains("\"menu/page_size\": 9"))
+        #expect(remaining.contains("# lua_processor@*heying_notifier 是插件入口"))
+        #expect(!remaining.contains("[HeYing] begin"))
+        #expect(!remaining.contains("[HeYing] end"))
+    }
+
+    @Test("卸载按安装清单定位原方案配置，不因当前方案切换而漏删")
+    func uninstallUsesManifestConfigurationPath() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let originalSchema = environment.rime.appendingPathComponent("double_pinyin_abc.schema.yaml")
+        try Data("schema:\n  schema_id: double_pinyin_abc\n".utf8).write(to: originalSchema)
+        try Data("patch:\n  schema_list:\n    - schema: double_pinyin_abc\n".utf8)
+            .write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
+
+        let result = try environment.manager.install()
+        #expect(result.schemaID == "double_pinyin_abc")
+
+        // 用户安装后切换默认方案。
+        try Data("patch:\n  schema_list:\n    - schema: double_pinyin_flypy\n".utf8)
+            .write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
+        _ = try environment.manager.uninstall()
+
+        #expect(!FileManager.default.fileExists(atPath: result.configurationPath.path))
+    }
+
     @Test("未安装鼠须管时拒绝安装")
     func missingSquirrel() throws {
         let home = FileManager.default.temporaryDirectory
