@@ -258,6 +258,48 @@ struct InputFusionTests {
         #expect(snapshot.paragraphs.count == 1)
     }
 
+    @Test("Rime 连接时方向键不改写本地编码，以 Rime 更新为准")
+    func arrowsWaitForRimeAuthority() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        type("hey", into: &fusion)
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 11)))
+        #expect(fusion.session.pendingKeys == "yk")
+
+        press(&fusion, .left, at: 11.1)
+        press(&fusion, .right, at: 11.2)
+        _ = fusion.handle(.mouseClicked)
+        #expect(fusion.session.pendingKeys == "yk")
+        #expect(fusion.session.archived.isEmpty)
+
+        _ = fusion.handle(.rime(update("yk", at: 11.3)))
+        #expect(fusion.session.pendingKeys == "yk")
+    }
+
+    @Test("快速连续敲击保持按键顺序")
+    func rapidKeysPreserveOrder() {
+        var fusion = makeFusion()
+        let code = "heyksdxy"
+        var time = 10.0
+        for character in code {
+            press(&fusion, .letter(character), at: time)
+            time += 0.005
+        }
+        #expect(fusion.session.pendingKeys == code)
+        #expect(fusion.session.current.pendingUnits.count == 4)
+    }
+
+    @Test("中文标点直接进入上屏栏，不参与双拼还原")
+    func punctuationCommit() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        let snapshot = fusion.handle(.rime(commit("，", code: "", at: 2)))
+        let columns = snapshot.paragraphs[0].columns()
+        #expect(columns.map(\.text) == ["，"])
+        #expect(columns[0].pinyin == "")
+        #expect(columns[0].isInvalid == false)
+    }
+
     @Test("Rime 报告的中英文状态优先，英文下不做还原")
     func asciiModeStopsDecoding() {
         var fusion = makeFusion()
