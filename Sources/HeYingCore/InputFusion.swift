@@ -104,7 +104,7 @@ public struct InputFusion: Sendable {
 
     public init(
         configuration: FusionConfiguration = FusionConfiguration(),
-        now: TimeInterval = Date().timeIntervalSince1970,
+        now: TimeInterval = HeYingClock.now,
         inputSourceIsSquirrel: Bool = true,
         missingPermission: Bool = false
     ) {
@@ -165,7 +165,7 @@ public struct InputFusion: Sendable {
         revision += 1
     }
 
-    public mutating func snapshot() -> FusionSnapshot {
+    public func snapshot() -> FusionSnapshot {
         let blockHints = state == .paused || state == .blacklisted || state == .missingPermission || state == .english
         let currentID = session.currentHasContent ? session.current.id : nil
         return FusionSnapshot(

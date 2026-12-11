@@ -69,7 +69,7 @@ public final class RAMDiskManager {
             if isMounted {
                 if fileManager.fileExists(atPath: markerURL.path),
                    let staleDevice = storedDevice() {
-                    _ = try? forceUnmount(device: staleDevice, path: mountPoint)
+                    _ = forceUnmount(device: staleDevice, path: mountPoint)
                 }
                 if isMounted {
                     throw RAMDiskError.mountPointBusy(mountPoint.path)

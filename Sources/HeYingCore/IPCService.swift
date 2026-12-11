@@ -1,7 +1,8 @@
 import Foundation
 
 /// 内存盘 IPC 门面：挂载、2 秒心跳、事件接收与休眠唤醒恢复。
-public final class IPCService {
+/// 生命周期方法由内部串行队列保护，回调线程由调用方负责切换。
+public final class IPCService: @unchecked Sendable {
     public let disk: RAMDiskManager
     public let reader: IPCEventReader
 
@@ -53,6 +54,7 @@ public final class IPCService {
     /// 系统休眠唤醒或监听恢复时调用：重新校验并恢复挂载与心跳。
     public func restart() throws {
         try queue.sync {
+            started = false
             heartbeatTimer?.cancel()
             heartbeatTimer = nil
             reader.stop()

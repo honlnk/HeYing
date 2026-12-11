@@ -86,9 +86,9 @@ struct RAMDiskTests {
         let box = Box()
         let reader = IPCEventReader(fileURL: disk.eventsFileURL)
         reader.start { events in
-            box.lock.lock()
-            box.events.append(contentsOf: events)
-            box.lock.unlock()
+            box.lock.withLock {
+                box.events.append(contentsOf: events)
+            }
         }
         defer { reader.stop() }
 
@@ -96,16 +96,12 @@ struct RAMDiskTests {
 
         var delivered = false
         for _ in 0..<100 {
-            box.lock.lock()
-            delivered = !box.events.isEmpty
-            box.lock.unlock()
+            delivered = box.lock.withLock { !box.events.isEmpty }
             if delivered { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         #expect(delivered)
-        box.lock.lock()
-        let events = box.events
-        box.lock.unlock()
+        let events = box.lock.withLock { box.events }
         #expect(events.first?.text == "鹤影")
     }
 

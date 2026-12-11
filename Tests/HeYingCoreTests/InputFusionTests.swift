@@ -219,6 +219,45 @@ struct InputFusionTests {
         #expect(fusion.highlights.intensity(for: "x", at: 11.15, fadeDuration: 0.5) > 0)
     }
 
+    @Test("大写字母仍按小写双拼输入")
+    func uppercaseLetterNormalized() {
+        var fusion = makeFusion()
+        press(&fusion, .letter("H"), at: 10)
+        press(&fusion, .letter("C"), at: 10.1)
+        #expect(fusion.session.pendingKeys == "hc")
+    }
+
+    @Test("Esc 取消当前未上屏编码")
+    func escapeCancelsPending() {
+        var fusion = makeFusion()
+        type("hc", into: &fusion)
+        let snapshot = press(&fusion, .escape, at: 11)
+        #expect(fusion.session.pendingKeys == "")
+        #expect(fusion.session.current.isEmpty)
+        #expect(snapshot.paragraphs.isEmpty)
+    }
+
+    @Test("Command+Backspace 不删除编码")
+    func commandBackspaceFiltered() {
+        var fusion = makeFusion()
+        type("hc", into: &fusion)
+        press(&fusion, .backspace, at: 11, commandLike: true)
+        #expect(fusion.session.pendingKeys == "hc")
+    }
+
+    @Test("Command+方向键不结束段落，普通方向键结束")
+    func commandArrowFiltered() {
+        var fusion = makeFusion()
+        type("hc", into: &fusion)
+        press(&fusion, .right, at: 11, commandLike: true)
+        #expect(fusion.session.current.pendingKeys == "hc")
+        #expect(fusion.session.archived.isEmpty)
+
+        let snapshot = press(&fusion, .right, at: 12)
+        #expect(fusion.session.current.isEmpty)
+        #expect(snapshot.paragraphs.count == 1)
+    }
+
     @Test("Rime 报告的中英文状态优先，英文下不做还原")
     func asciiModeStopsDecoding() {
         var fusion = makeFusion()

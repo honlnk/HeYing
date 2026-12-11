@@ -26,7 +26,7 @@ public struct RimeWireEvent: Equatable, Sendable {
         text: String = "",
         selectedText: String = "",
         consumedCodeLength: Int = 0,
-        receivedAt: TimeInterval = Date().timeIntervalSince1970
+        receivedAt: TimeInterval = HeYingClock.now
     ) {
         self.kind = kind
         self.timestamp = timestamp
