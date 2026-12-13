@@ -40,10 +40,22 @@ struct RimeSettingsView: View {
                             || controller.rimeStatus == .pluginNotInstalled)
                 }
 
+                Text("「已连接」只在使用鼠须管输入法时显示。鹤影按输入源区分三种状态：鼠须管为双拼，系统拼音等其它拼音输入法为全拼，ABC 等键盘布局为英文。切到全拼或英文后只高亮按键、不做双拼还原，状态回到「已安装，待连接」，切回鼠须管后自动恢复。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
                 if controller.rimeStatus == .squirrelNotInstalled {
                     Text("未检测到鼠须管。请先按下方指引安装，再回到这里安装插件。")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
+                }
+
+                if controller.rimeStatus == .installNeedsRepair {
+                    Text("插件文件还在，但它没有接入当前启用的方案（安装记录与现有 Rime 配置对不上），重新部署也不会生效。请点击「重新安装」，然后在鼠须管菜单点击「重新部署」。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let message {
@@ -80,6 +92,7 @@ struct RimeSettingsView: View {
         case .connected: return .green
         case .installedNotConnected: return .orange
         case .pluginNotInstalled: return .secondary
+        case .installNeedsRepair: return .red
         case .squirrelNotInstalled: return .red
         }
     }

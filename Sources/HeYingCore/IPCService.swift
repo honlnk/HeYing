@@ -20,6 +20,11 @@ public final class IPCService: @unchecked Sendable {
     /// 当前采集代际。暂停 / 重启会递增，用于丢弃上一代遗留的异步事件。
     public var activeGeneration: Int { queue.sync { sessionGeneration } }
 
+    /// 测试钩子：在内部串行队列上手动驱动一次心跳，避免测试等待 2 秒定时器。
+    func heartbeatTickForTesting() {
+        queue.sync { heartbeatTick() }
+    }
+
     public init(disk: RAMDiskManager = .production()) {
         self.disk = disk
         self.reader = IPCEventReader(fileURL: disk.eventsFileURL)
@@ -104,10 +109,24 @@ public final class IPCService: @unchecked Sendable {
         heartbeatTimer = nil
     }
 
+    /// 最近一次后台恢复失败的上报内容；同一错误持续失败时不重复上报，恢复成功后清空。
+    private var lastReportedRecoveryFailure: String?
+
     private func heartbeatTick() {
         guard started else {
             // 服务仍被期望运行（定时器还在），尝试从挂载丢失中恢复。
-            try? recoverLocked()
+            // 持续失败不能静默：把最新错误经 onError 如实上报（同一错误去重），
+            // 否则挂载点长期异常时用户只看到首次的过期错误。
+            do {
+                try recoverLocked()
+                lastReportedRecoveryFailure = nil
+            } catch {
+                let message = String(describing: error)
+                if message != lastReportedRecoveryFailure {
+                    lastReportedRecoveryFailure = message
+                    onError?(error)
+                }
+            }
             return
         }
         do {

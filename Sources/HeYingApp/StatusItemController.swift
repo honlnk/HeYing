@@ -83,17 +83,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 button.image = nil
                 button.title = "鹤"
             }
-            let status = statusTitle(snapshot.state)
+            let status = statusTitle(snapshot)
             button.toolTip = snapshot.rimeConnected
                 ? "鹤影 · \(status) · Rime 已连接"
                 : "鹤影 · \(status) · \(controller.rimeStatus.displayName)"
         }
     }
 
-    private func statusTitle(_ state: PanelState) -> String {
-        switch state {
+    private func statusTitle(_ snapshot: FusionSnapshot) -> String {
+        switch snapshot.state {
         case .normal: return "监听中"
-        case .english: return "英文输入"
+        case .english: return snapshot.inputSourceKind == .fullPinyin ? "全拼输入" : "英文输入"
         case .paused: return "已暂停"
         case .missingPermission: return "缺少输入监控权限"
         case .rimeDisconnected: return "Rime 未连接"
@@ -106,7 +106,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         let snapshot = controller.snapshot
         let summary = NSMenuItem(
-            title: "\(statusTitle(snapshot.state)) · \(controller.rimeStatus.displayName)",
+            title: "\(statusTitle(snapshot)) · \(controller.rimeStatus.displayName)",
             action: nil,
             keyEquivalent: ""
         )

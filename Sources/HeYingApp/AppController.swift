@@ -22,7 +22,7 @@ protocol FrontmostAppMonitoring: AnyObject {
 extension FrontmostAppMonitor: FrontmostAppMonitoring {}
 
 protocol InputSourceMonitoring: AnyObject {
-    var onChange: ((Bool) -> Void)? { get set }
+    var onChange: ((InputSourceKind) -> Void)? { get set }
     func start()
     func stop()
     func refresh()
@@ -88,7 +88,7 @@ final class AppController: ObservableObject {
         let fusion = InputFusion(
             configuration: configuration,
             now: HeYingClock.now,
-            inputSourceIsSquirrel: InputSourceMonitor.currentIsSquirrel(),
+            inputSourceKind: InputSourceMonitor.currentKind(),
             missingPermission: !permission.isGranted
         )
 
@@ -205,8 +205,16 @@ final class AppController: ObservableObject {
             requestInputMonitoringPermission()
             return
         }
+        // 重建会真正停掉监听与 IPC：先复位采集闸门，否则健康运行时调用本入口，
+        // 停掉监听后 isCollecting 仍为 true，syncCollectionLifecycle 会误判
+        // 「已在采集」而不重建，采集静默死亡（假运行）。
+        isCollecting = false
+        // 重建前先停掉失效的旧监听与旧 IPC 代际，确保失效 tap 能真正重建，
+        // 而不是在可能仍被系统持有的旧 tap 上空转。
+        keyMonitor.stop()
+        stopIPC()
         tapError = nil
-        startMonitoring()
+        syncCollectionLifecycle()
     }
 
     func installRimePlugin() throws -> RimeInstallResult {
@@ -267,10 +275,10 @@ final class AppController: ObservableObject {
                 self.syncCollectionLifecycle()
             }
         }
-        inputSourceMonitor.onChange = { [weak self] isSquirrel in
+        inputSourceMonitor.onChange = { [weak self] kind in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.publish(self.fusion.handle(.inputSourceChanged(isSquirrel: isSquirrel)))
+                self.publish(self.fusion.handle(.inputSourceChanged(kind: kind)))
             }
         }
         hotkeyManager.onTrigger = { [weak self] in
@@ -353,9 +361,12 @@ final class AppController: ObservableObject {
         guard permissionGranted, !fusion.paused, !fusion.blacklisted else { return }
         if !keyMonitor.isRunning {
             if !keyMonitor.start() {
+                // tap 创建失败是监听故障，不是权限丢失：不伪造 permissionChanged(false)
+                // 污染融合状态机（否则重试成功后面板仍停留在「缺少权限」）。
+                // 停掉旧 IPC 代际避免残留读取，故障以 tapError 如实呈现。
                 isCollecting = false
+                stopIPC()
                 tapError = "无法创建键盘监听，请检查「输入监控」权限。"
-                _ = fusion.handle(.permissionChanged(granted: false))
                 publish(fusion.snapshot(), force: true)
                 return
             }

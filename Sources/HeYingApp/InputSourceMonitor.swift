@@ -1,23 +1,29 @@
 import Carbon.HIToolbox
 import Foundation
+import HeYingCore
 
-/// 当前键盘输入源检测。仅用于「未连接 Rime」时判断是否应降级为英文状态。
+/// 当前键盘输入源检测。按 TIS 类型区分三种形态：
+/// 鼠须管（双拼）、其它输入法（全拼）、键盘布局（英文）。
+/// 全拼与英文的处理方式相同——只高亮按键、不做双拼还原。
 final class InputSourceMonitor {
-    var onChange: ((Bool) -> Void)?
+    var onChange: ((InputSourceKind) -> Void)?
 
     private var observing = false
-    private var lastValue: Bool?
+    private var lastValue: InputSourceKind?
     private static let notificationName: CFString = "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged" as NSString
 
-    static func currentIsSquirrel() -> Bool {
+    static func currentKind() -> InputSourceKind {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
-            return false
+            return .english
         }
-        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else {
-            return false
-        }
-        let identifier = Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
-        return identifier.hasPrefix("im.rime.inputmethod.Squirrel")
+        let identifier = stringProperty(source, kTISPropertyInputSourceID) ?? ""
+        let type = stringProperty(source, kTISPropertyInputSourceType)
+        return InputSourceKind.classify(identifier: identifier, type: type)
+    }
+
+    private static func stringProperty(_ source: TISInputSource, _ key: CFString) -> String? {
+        guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
     }
 
     func start() {
@@ -50,7 +56,7 @@ final class InputSourceMonitor {
     }
 
     private func publish(force: Bool) {
-        let value = Self.currentIsSquirrel()
+        let value = Self.currentKind()
         if force || value != lastValue {
             lastValue = value
             onChange?(value)

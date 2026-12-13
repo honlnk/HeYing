@@ -85,39 +85,60 @@ struct InputSessionTests {
         #expect(columns[0].text == "，")
     }
 
+    @Test("分段上屏：前一段上屏后剩余编码再上屏，不因编码前缀相同被合并")
+    func repeatedCommitAfterPartialCommitKeepsBothPieces() {
+        var session = InputSession()
+        // librime Speller auto_select 分段上屏：输入 hehe 的途中先提交前一段 he（鹤），
+        // 剩余编码回写组合、补成 he 后再上屏一次。两次 commit 各自只带自己的编码。
+        session.commitRime(text: "鹤", code: "he")
+        session.commitRime(text: "鹤", code: "he")
+        #expect(session.current.pieces.map(\.text) == ["鹤", "鹤"])
+        #expect(session.current.pieces.map(\.keys) == ["he", "he"])
+
+        // 剩余编码续写成更长的组合：上屏文字以前一段的文字开头，同样两块都保留。
+        var continued = InputSession()
+        continued.commitRime(text: "鹤", code: "he")
+        continued.commitRime(text: "鹤影", code: "heyk")
+        #expect(continued.current.pieces.map(\.text) == ["鹤", "鹤影"])
+        #expect(continued.current.columns().map(\.text) == ["鹤", "鹤", "影"])
+    }
+
     @Test("退格回退未上屏编码")
     func backspacePending() {
         var session = InputSession()
         session.setPendingKeys("heyk")
 
-        #expect(session.backspace(rimeConnected: true) == .removedKey)
+        #expect(session.backspace() == .removedKey)
         #expect(session.pendingKeys == "hey")
-        #expect(session.backspace(rimeConnected: true) == .removedKey)
+        #expect(session.backspace() == .removedKey)
         #expect(session.pendingKeys == "he")
-        #expect(session.backspace(rimeConnected: true) == .removedKey)
+        #expect(session.backspace() == .removedKey)
         #expect(session.pendingKeys == "h")
-        #expect(session.backspace(rimeConnected: true) == .removedKey)
+        #expect(session.backspace() == .removedKey)
         #expect(session.pendingKeys == "")
-        #expect(session.backspace(rimeConnected: true) == .none)
+        #expect(session.backspace() == .none)
     }
 
-    @Test("未连接 Rime 时退格可跨音节回退到上一块")
-    func backspaceAcrossSyllables() {
+    @Test("未连接 Rime 时退格也不撤销已上屏文字或恢复成编码")
+    func backspaceDoesNotUncommitRealText() {
         var session = InputSession()
         session.commitRime(text: "好", code: "hc")
         #expect(session.current.pendingKeys == "")
 
-        let outcome = session.backspace(rimeConnected: false)
-        #expect(outcome == .uncommittedPiece)
-        #expect(session.current.pieces.isEmpty)
-        #expect(session.pendingKeys == "hc")
+        // 已上屏文字是真实进入目标应用的，本地退格不能臆造「撤销上屏」。
+        let outcome = session.backspace()
+        #expect(outcome == .none)
+        #expect(session.current.pieces.count == 1)
+        #expect(session.current.pieces[0].text == "好")
+        #expect(session.current.pieces[0].keys == "hc")
+        #expect(session.pendingKeys == "")
     }
 
     @Test("已连接 Rime 时不擅自拆掉已上屏文字")
     func backspaceConnectedDoesNotUncommit() {
         var session = InputSession()
         session.commitRime(text: "好", code: "hc")
-        #expect(session.backspace(rimeConnected: true) == .none)
+        #expect(session.backspace() == .none)
         #expect(session.current.pieces.count == 1)
         #expect(session.pendingKeys == "")
     }

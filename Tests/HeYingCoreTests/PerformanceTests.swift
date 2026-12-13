@@ -90,6 +90,18 @@ struct PerformanceTests {
             text: "鹤影",
             receivedAt: 1
         )
+        // 真实会话里 commit 之前组合早已建立（启动首条 commit 属旧组合，
+        // 融合层按边界等待语义不同步显示）：先写空组合边界与组合 update，
+        // 使状态机进入与真实输入同步的稳态后再计时。
+        let priming = [
+            RimeWireEvent(kind: .update, timestamp: 0.5, code: "", receivedAt: 0.5),
+            RimeWireEvent(kind: .update, timestamp: 0.9, code: "heyk", receivedAt: 0.9)
+        ]
+        let primer = try FileHandle(forWritingTo: disk.eventsFileURL)
+        try primer.seekToEnd()
+        try primer.write(contentsOf: Data(priming.map { RimeEventCodec.encode($0) }.joined().utf8))
+        try primer.close()
+
         box.startedAt = Date()
         let handle = try FileHandle(forWritingTo: disk.eventsFileURL)
         try handle.seekToEnd()

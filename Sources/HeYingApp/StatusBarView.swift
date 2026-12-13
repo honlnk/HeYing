@@ -40,7 +40,7 @@ struct StatusBarView: View {
             pill(
                 icon: "character",
                 text: presentation.languageText,
-                tint: presentation.languageText == "英文" ? theme.initialTint : theme.accent
+                tint: presentation.languageText == "中文" ? theme.accent : theme.initialTint
             )
             if presentation.clickThrough {
                 pill(icon: "cursorarrow.slash", text: "点击穿透", tint: theme.finalTint)

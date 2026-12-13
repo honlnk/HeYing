@@ -204,6 +204,12 @@ struct OnboardingView: View {
                         }
                         .buttonStyle(.borderedProminent)
                     }
+                    if controller.rimeStatus == .installNeedsRepair {
+                        Text("此前的安装已失效：插件没有接入当前启用的方案。点击「重新安装插件」，再到鼠须管菜单「重新部署」即可。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 if let rimeMessage {
@@ -299,6 +305,7 @@ struct OnboardingView: View {
         case .connected: return .green
         case .installedNotConnected: return .orange
         case .pluginNotInstalled: return .secondary
+        case .installNeedsRepair: return .red
         case .squirrelNotInstalled: return .red
         }
     }

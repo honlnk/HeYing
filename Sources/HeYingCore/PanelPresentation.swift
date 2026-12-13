@@ -23,6 +23,7 @@ public struct PanelCardPresentation: Equatable, Sendable, Identifiable {
 /// 副屏界面与融合快照之间的纯展示映射，便于对六种状态和余晖/渐隐规则做单测。
 public struct PanelPresentation: Equatable, Sendable {
     public var state: PanelState
+    public var inputSourceKind: InputSourceKind
     public var statusTitle: String
     public var statusSubtitle: String
     public var rimeText: String
@@ -35,18 +36,25 @@ public struct PanelPresentation: Equatable, Sendable {
 
     public init(snapshot: FusionSnapshot, settings: AppSettings, rimeStatus: RimePluginStatus) {
         state = snapshot.state
+        inputSourceKind = snapshot.inputSourceKind
         rimeText = rimeStatus.displayName
         hintModeText = settings.hintMode.displayName
         clickThrough = settings.clickThrough
         showsRimePlaceholder = snapshot.state == .rimeDisconnected
-        languageText = snapshot.state == .english ? "英文" : "中文"
+        if snapshot.state == .english {
+            languageText = snapshot.inputSourceKind == .fullPinyin ? "全拼" : "英文"
+        } else {
+            languageText = "中文"
+        }
 
         switch snapshot.state {
         case .normal:
             statusTitle = "监听中"
             statusSubtitle = "小鹤双拼"
         case .english:
-            statusTitle = "英文输入"
+            // 全拼与英文行为一致（只高亮、不还原），但名称按实际输入源显示；
+            // 鼠须管自身的英文模式仍显示「英文」。
+            statusTitle = snapshot.inputSourceKind == .fullPinyin ? "全拼输入" : "英文输入"
             statusSubtitle = "仅高亮按键，不做双拼还原"
         case .paused:
             statusTitle = "已暂停"

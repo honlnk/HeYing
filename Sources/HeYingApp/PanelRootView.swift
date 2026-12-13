@@ -32,6 +32,7 @@ struct PanelRootView: View {
                 ParagraphCardsView(
                     cards: presentation.cards,
                     state: presentation.state,
+                    inputSourceKind: presentation.inputSourceKind,
                     showsRimePlaceholder: presentation.showsRimePlaceholder,
                     theme: theme
                 )

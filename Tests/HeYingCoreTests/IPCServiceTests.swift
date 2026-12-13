@@ -74,4 +74,35 @@ struct IPCServiceTests {
         #expect(!service.isMounted)
         #expect(try String(contentsOf: precious, encoding: .utf8) == "keep")
     }
+
+    @Test("心跳后台恢复持续失败：错误如实上报，不再静默吞掉")
+    func heartbeatRecoveryFailureReportsError() throws {
+        let home = makeHome()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mountPoint = home
+            .appendingPathComponent("Library/Caches/com.honlnk.heying/ipc", isDirectory: true)
+        let victim = home.appendingPathComponent("victim", isDirectory: true)
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: mountPoint.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.createSymbolicLink(at: mountPoint, withDestinationURL: victim)
+
+        let service = makeService(home: home)
+        var reported: [String] = []
+        service.onError = { reported.append(String(describing: $0)) }
+
+        // start 与 restart 都因挂载点不可用而失败；restart 保留心跳定时器走后台恢复。
+        var startFailed = false
+        do { try service.start() } catch { startFailed = true }
+        #expect(startFailed)
+        var restartFailed = false
+        do { try service.restart() } catch { restartFailed = true }
+        #expect(restartFailed)
+
+        // 手动驱动一次心跳 tick：后台恢复仍失败，错误必须经 onError 上报。
+        service.heartbeatTickForTesting()
+        #expect(!reported.isEmpty, "持续恢复失败必须经 onError 上报，不得静默")
+    }
 }

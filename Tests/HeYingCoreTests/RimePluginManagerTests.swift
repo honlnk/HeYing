@@ -18,20 +18,43 @@ struct RimePluginManagerTests {
         .deletingLastPathComponent()
         .deletingLastPathComponent()
 
-    private func makeEnvironment() throws -> Environment {
+    /// 鼠须管 App 内 librime 共享数据的位置。旧版在 `Contents/SharedSupport/rime-data`，
+    /// 新版直接在 `Contents/SharedSupport` 下。
+    private enum SquirrelDataLayout {
+        case legacy
+        case flat
+    }
+
+    private static let bundledSchemaList = "schema_list:\n  - schema: double_pinyin_flypy\n"
+
+    private func makeEnvironment(
+        systemSquirrel: Bool = true,
+        userSquirrel: Bool = false,
+        layout: SquirrelDataLayout = .legacy,
+        userSquirrelDefaultYAML: String = bundledSchemaList
+    ) throws -> Environment {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("heying-rime-\(UUID().uuidString)", isDirectory: true)
         let rime = home.appendingPathComponent("Library/Rime", isDirectory: true)
-        let squirrel = home.appendingPathComponent("Squirrel.app", isDirectory: true)
+        let system = home.appendingPathComponent("Squirrel.app", isDirectory: true)
+        let user = home.appendingPathComponent("Library/Input Methods/Squirrel.app", isDirectory: true)
         try FileManager.default.createDirectory(at: rime, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: squirrel, withIntermediateDirectories: true)
+
+        // 鼠须管自带数据包里的 default.yaml：默认只有小鹤双拼一个方案。
+        // 需要其他方案列表的测试自行写 default.custom.yaml 或覆盖该文件。
+        if systemSquirrel {
+            try writeSquirrelDefault(to: system, layout: layout)
+        }
+        if userSquirrel {
+            try writeSquirrelDefault(to: user, layout: layout, defaultYAML: userSquirrelDefaultYAML)
+        }
 
         let paths = RimePaths(
             homeDirectory: home,
             rimeUserDirectory: rime,
             appSupportDirectory: home.appendingPathComponent("Library/Application Support/HeYing", isDirectory: true),
-            systemSquirrelPath: squirrel,
-            userSquirrelPath: home.appendingPathComponent("NoUserSquirrel.app")
+            systemSquirrelPath: systemSquirrel ? system : home.appendingPathComponent("NoSystemSquirrel.app"),
+            userSquirrelPath: userSquirrel ? user : home.appendingPathComponent("NoUserSquirrel.app")
         )
         let source = Self.packageRoot.appendingPathComponent("Resources/rime/heying_notifier.lua")
         let manager = RimePluginManager(paths: paths, pluginSourceURL: source)
@@ -44,6 +67,17 @@ struct RimePluginManagerTests {
         )
     }
 
+    private func writeSquirrelDefault(
+        to squirrel: URL,
+        layout: SquirrelDataLayout,
+        defaultYAML: String = bundledSchemaList
+    ) throws {
+        let support = squirrel.appendingPathComponent("Contents/SharedSupport", isDirectory: true)
+        let data = layout == .flat ? support : support.appendingPathComponent("rime-data", isDirectory: true)
+        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        try Data(defaultYAML.utf8).write(to: data.appendingPathComponent("default.yaml"), options: .atomic)
+    }
+
     private func cleanup(_ environment: Environment) {
         try? FileManager.default.removeItem(at: environment.home)
     }
@@ -52,7 +86,73 @@ struct RimePluginManagerTests {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    @Test("四态连接状态")
+    // MARK: - 方案识别夹具
+
+    private func write(_ text: String, to url: URL) throws {
+        try Data(text.utf8).write(to: url, options: .atomic)
+    }
+
+    private func systemDefault(_ environment: Environment) -> URL {
+        environment.paths.systemSquirrelPath.appendingPathComponent("Contents/SharedSupport/rime-data/default.yaml")
+    }
+
+    private func userDefault(_ environment: Environment) -> URL {
+        environment.rime.appendingPathComponent("default.yaml")
+    }
+
+    private func defaultCustom(_ environment: Environment) -> URL {
+        environment.rime.appendingPathComponent("default.custom.yaml")
+    }
+
+    private func userYAML(_ environment: Environment) -> URL {
+        environment.rime.appendingPathComponent("user.yaml")
+    }
+
+    private func expectNothingWritten(_ environment: Environment) {
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+        #expect(environment.manager.installedManifest() == nil)
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.backupsDirectory.path))
+    }
+
+    /// 临时 home 下整棵目录树：相对路径 → 类别或内容摘要。用于断言「什么都没被改动」。
+    private func treeState(_ environment: Environment) -> [String: String] {
+        let base = environment.home.standardizedFileURL.path
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: environment.home, includingPropertiesForKeys: Array(keys)
+        ) else { return [:] }
+        var state: [String: String] = [:]
+        for case let url as URL in enumerator {
+            let path = String(url.standardizedFileURL.path.dropFirst(base.count))
+            let values = try? url.resourceValues(forKeys: keys)
+            if values?.isSymbolicLink == true {
+                state[path] = "link"
+            } else if values?.isDirectory == true {
+                state[path] = "dir"
+            } else if values?.isRegularFile == true, let data = try? Data(contentsOf: url) {
+                state[path] = "file:" + sha256(data)
+            } else {
+                state[path] = "other"
+            }
+        }
+        return state
+    }
+
+    /// 拒绝安装意味着一个字节都不动：目录树（含测试预置的配置文件）前后完全一致。
+    private func expectInstallRefused(_ environment: Environment, _ expected: RimePluginError) {
+        let before = treeState(environment)
+        do {
+            _ = try environment.manager.install()
+            Issue.record("应当拒绝安装：\(expected)")
+        } catch let error as RimePluginError {
+            #expect(error == expected)
+        } catch {
+            Issue.record("错误类型不符: \(error)")
+        }
+        #expect(treeState(environment) == before)
+    }
+
+    @Test("连接状态：未装鼠须管 / 未装插件 / 已安装待连接 / 已连接")
     func connectionStates() throws {
         let environment = try makeEnvironment()
         defer { cleanup(environment) }
@@ -174,7 +274,7 @@ struct RimePluginManagerTests {
         try Data("schema:\n  schema_id: double_pinyin_abc\n".utf8)
             .write(to: environment.rime.appendingPathComponent("double_pinyin_abc.schema.yaml"))
 
-        #expect(environment.manager.detectSchemaID() == "double_pinyin_abc")
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_abc"))
         let result = try environment.manager.install()
         #expect(result.schemaID == "double_pinyin_abc")
         #expect(result.configurationPath.lastPathComponent == "double_pinyin_abc.custom.yaml")
@@ -192,7 +292,7 @@ struct RimePluginManagerTests {
         try Data("var:\n  previously_selected_schema: double_pinyin_flypy\n".utf8)
             .write(to: environment.rime.appendingPathComponent("user.yaml"))
 
-        #expect(environment.manager.detectSchemaID() == "double_pinyin_flypy")
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
         let result = try environment.manager.install()
         #expect(result.schemaID == "double_pinyin_flypy")
         #expect(result.configurationPath.lastPathComponent == "double_pinyin_flypy.custom.yaml")
@@ -227,11 +327,12 @@ struct RimePluginManagerTests {
         #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
     }
 
-    @Test("非双拼的当前方案不采信，回退列表中唯一双拼候选")
-    func nonDoublePinyinSelectionFallsBackToUniqueCandidate() throws {
+    @Test("保存记录有效但指向非双拼方案：拒绝安装，不静默改选列表里的双拼候选")
+    func savedNonDoublePinyinSchemaRefusesInstall() throws {
         let environment = try makeEnvironment()
         defer { cleanup(environment) }
 
+        // 用户当前启用的是全拼；列表里虽有一个双拼方案，但它不是正在使用的方案。
         try Data("patch:\n  schema_list:\n    - schema: luna_pinyin\n    - schema: double_pinyin_abc\n".utf8)
             .write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
         try Data("var:\n  previously_selected_schema: luna_pinyin\n".utf8)
@@ -239,26 +340,39 @@ struct RimePluginManagerTests {
         try Data("schema:\n  schema_id: double_pinyin_abc\n".utf8)
             .write(to: environment.rime.appendingPathComponent("double_pinyin_abc.schema.yaml"))
 
-        #expect(environment.manager.detectSchemaID() == "double_pinyin_abc")
-        let result = try environment.manager.install()
-        #expect(result.schemaID == "double_pinyin_abc")
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("luna_pinyin"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("luna_pinyin"))
+        expectNothingWritten(environment)
     }
 
-    @Test("保存方案不在有效 schema_list 中时不可采信，回退唯一双拼候选")
-    func savedSchemaOutsideSchemaListIsNotTrusted() throws {
+    @Test("保存记录不在有效 schema_list 中：按 librime 回退列表首项，首项非双拼则拒绝")
+    func savedSchemaOutsideSchemaListFallsBackToFirstEntry() throws {
         let environment = try makeEnvironment()
         defer { cleanup(environment) }
 
-        // librime Switcher::CreateSchema：保存记录不是列表成员时回退列表首项。
-        // 列表里 abc 是唯一双拼候选，保存的 flypy 已被移出列表 → 采信 abc。
+        // librime Switcher::CreateSchema：保存记录不是列表成员时回退列表首项 rime_ice。
+        // 列表里的 abc 虽是唯一双拼候选，但不是引擎会加载的方案，不得据此写入。
         try Data("patch:\n  schema_list:\n    - schema: rime_ice\n    - schema: double_pinyin_abc\n".utf8)
             .write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
         try Data("var:\n  previously_selected_schema: double_pinyin_flypy\n".utf8)
             .write(to: environment.rime.appendingPathComponent("user.yaml"))
 
-        #expect(environment.manager.detectSchema() == .unique("double_pinyin_abc"))
-        let result = try environment.manager.install()
-        #expect(result.schemaID == "double_pinyin_abc")
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("rime_ice"))
+        expectNothingWritten(environment)
+    }
+
+    @Test("列表只有一个双拼候选但它不是启动方案：不等于正在使用它")
+    func singleDoublePinyinCandidateIsNotInUseWhenFirstEntryDiffers() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try Data("patch:\n  schema_list:\n    - schema: rime_ice\n    - schema: double_pinyin_flypy\n".utf8)
+            .write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
+
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("rime_ice"))
+        expectNothingWritten(environment)
     }
 
     @Test("fix_schema_list_order 开启时保存记录被忽略（librime CreateSchema 语义）")
@@ -292,7 +406,21 @@ struct RimePluginManagerTests {
             }
         }
 
-        // 列表只剩一个双拼候选时仍可采用。
+        // 开关开启时引擎固定从列表首项启动：首项是双拼且是唯一候选时可以采用。
+        try Data(
+            """
+            patch:
+              schema_list:
+                - schema: double_pinyin_flypy
+                - schema: rime_ice
+              "switcher/fix_schema_list_order": true
+
+            """
+            .utf8
+        ).write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+
+        // 双拼候选不在首项：引擎启动的是 rime_ice，保存的双拼记录不再生效。
         try Data(
             """
             patch:
@@ -304,7 +432,7 @@ struct RimePluginManagerTests {
             """
             .utf8
         ).write(to: environment.rime.appendingPathComponent("default.custom.yaml"))
-        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
     }
 
     @Test("目录中碰巧存在的 .schema.yaml 不作为启用方案候选")
@@ -319,7 +447,446 @@ struct RimePluginManagerTests {
         try Data("schema:\n  schema_id: double_pinyin_flypy\n".utf8)
             .write(to: environment.rime.appendingPathComponent("double_pinyin_flypy.schema.yaml"))
 
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("rime_ice"))
+        expectNothingWritten(environment)
+    }
+
+    // MARK: - YAML 标量、行尾注释与配置覆盖（librime 配置分层语义）
+
+    @Test("schema_list 条目的行尾注释与引号：按标量解析，不把注释拼进文件名")
+    func schemaListEntriesAreParsedAsScalars() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            patch:
+              schema_list:
+                - schema: rime_ice # current schema
+                - schema: "double_pinyin_flypy"
+                - schema: 'luna_pinyin'
+
+            """,
+            to: defaultCustom(environment)
+        )
+        // 保存记录指向第二个条目。行尾注释若被拼进方案 ID，记录就对不上而回退到首项。
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy # current\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
+        let result = try environment.manager.install()
+        #expect(result.schemaID == "double_pinyin_flypy")
+        #expect(result.configurationPath.lastPathComponent == "double_pinyin_flypy.custom.yaml")
+        #expect(!FileManager.default.fileExists(
+            atPath: environment.rime.appendingPathComponent("double_pinyin_flypy # current.custom.yaml").path
+        ))
+    }
+
+    @Test("schema_list 条目的制表符行尾注释：同样按标量解析，不把注释拼进方案 ID")
+    func tabSeparatedInlineCommentIsTreatedAsComment() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 编辑器粘贴常把行尾注释前的空格写成制表符；YAML 规范中 # 前任意空白
+        // 都开始注释。若不识别，注释会被拼进方案 ID 并写出错误的 .custom.yaml 文件名。
+        try write(
+            "patch:\n  schema_list:\n    - schema: double_pinyin_flypy\t# tab 后的注释\n",
+            to: defaultCustom(environment)
+        )
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
+        let result = try environment.manager.install()
+        #expect(result.configurationPath.lastPathComponent == "double_pinyin_flypy.custom.yaml")
+        #expect(!FileManager.default.fileExists(
+            atPath: environment.rime.appendingPathComponent("double_pinyin_flypy\t# tab 后的注释.custom.yaml").path
+        ))
+    }
+
+    @Test("patch 键的前导斜杠：按 librime SplitPath 语义归一化，不静默忽略")
+    func leadingSlashPatchKeysAreNormalizedLikeLibrime() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // librime ConfigData::SplitPath 去掉键的全部前导斜杠："/schema_list"
+        // 与 "schema_list" 对引擎完全等效；忽略它们会让有效配置判定与引擎分歧。
+        try write(
+            "schema_list:\n  - schema: double_pinyin_flypy\n  - schema: double_pinyin_mspy\n",
+            to: systemDefault(environment)
+        )
+        try write(
+            "patch:\n  /schema_list:\n    - schema: double_pinyin_mspy\n",
+            to: defaultCustom(environment)
+        )
+        // 保存记录指向 flypy：归一化后有效列表只剩 mspy，记录必须被忽略，
+        // 唯一候选 mspy 以 .unique 采信。
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_mspy"))
+        let result = try environment.manager.install()
+        #expect(result.configurationPath.lastPathComponent == "double_pinyin_mspy.custom.yaml")
+    }
+
+    @Test("父目录链为符号链接时写入前拒绝，不穿透写入链接目标")
+    func symlinkedParentDirectoryIsRefused() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // lua 目录本身是符号链接：最终路径的 lstat 校验会被穿透写入绕过，
+        // 必须在创建 / 复制前拒绝。
+        let outside = environment.home.appendingPathComponent("outside-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let luaDir = environment.rime.appendingPathComponent("lua", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: luaDir, withDestinationURL: outside)
+
+        expectInstallRefused(environment, .unsupportedPathState(luaDir.path, "符号链接"))
+        let leaked = (try? FileManager.default.contentsOfDirectory(at: outside, includingPropertiesForKeys: nil))?
+            .isEmpty == true
+        #expect(leaked, "符号链接目标目录不得被写入")
+    }
+
+    @Test("生成头精确匹配：用户只共享前缀的注释行不被卸载误删")
+    func removeProcessorKeepsUserLinesSharingMarkerPrefix() {
+        let content = """
+        # [HeYing] generated file — 由鹤影安装；卸载插件时会安全移除注入条目。
+
+        patch:
+          # [HeYing] begin
+          "engine/processors/@before 0": lua_processor@*heying_notifier
+          # [HeYing] end
+          menu/page_size: 7
+
+        # [HeYing] generated files are junk — 用户自己写的行
+        """
+        let result = RimeYAMLPatch.removeProcessor(from: content)
+        #expect(result.content.contains("# [HeYing] generated files are junk"), "与生成头只共享前缀的用户行必须保留")
+        #expect(!result.content.contains("由鹤影安装"), "鹤影生成的文件头仍应移除")
+        #expect(!result.content.contains("heying_notifier"), "注入条目仍应移除")
+        #expect(result.content.contains("menu/page_size: 7"), "用户原有配置保留")
+    }
+
+    @Test("default.custom.yaml 的 fix_schema_list_order=false 覆盖底层 default.yaml 的 true")
+    func customPatchFixSchemaListOrderFalseOverridesLowerLayer() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            schema_list:
+              - schema: double_pinyin_abc
+              - schema: double_pinyin_flypy
+            switcher:
+              fix_schema_list_order: true
+
+            """,
+            to: systemDefault(environment)
+        )
+        try write("patch:\n  \"switcher/fix_schema_list_order\": false\n", to: defaultCustom(environment))
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        // 高优先级 patch 覆盖后开关为 false：保存记录重新生效。
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_flypy")
+    }
+
+    @Test("default.custom.yaml 的 fix_schema_list_order=true 覆盖底层 default.yaml 的 false")
+    func customPatchFixSchemaListOrderTrueOverridesLowerLayer() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            schema_list:
+              - schema: double_pinyin_abc
+              - schema: double_pinyin_flypy
+            switcher:
+              fix_schema_list_order: false
+
+            """,
+            to: systemDefault(environment)
+        )
+        try write("patch:\n  \"switcher/fix_schema_list_order\": true # 保持列表顺序\n", to: defaultCustom(environment))
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        // 开关生效为 true：保存记录被引擎忽略，多候选拒绝猜测。
+        #expect(environment.manager.detectSchema() == .ambiguous(["double_pinyin_abc", "double_pinyin_flypy"]))
+        expectInstallRefused(environment, .schemaUndetermined(["double_pinyin_abc", "double_pinyin_flypy"]))
+        expectNothingWritten(environment)
+    }
+
+    @Test("用户 default.yaml 整体遮蔽系统 default.yaml：未写 fix_schema_list_order 即为 false")
+    func userDefaultYamlShadowsSystemFileAsAWhole() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            schema_list:
+              - schema: double_pinyin_abc
+              - schema: double_pinyin_flypy
+            switcher:
+              fix_schema_list_order: true
+
+            """,
+            to: systemDefault(environment)
+        )
+        // 用户目录的 default.yaml 按文件整体遮蔽系统同名文件，而不是逐键合并。
+        try write(
+            """
+            schema_list:
+              - schema: double_pinyin_abc
+              - schema: double_pinyin_flypy
+
+            """,
+            to: userDefault(environment)
+        )
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
+    }
+
+    @Test("用户 default.yaml 未写 schema_list 时系统列表同样不再生效")
+    func userDefaultYamlWithoutSchemaListShadowsSystemList() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write("switcher:\n  fix_schema_list_order: false\n\nother_key: 1\n", to: userDefault(environment))
+        try write("var:\n  previously_selected_schema: double_pinyin_flypy\n", to: userYAML(environment))
+
+        // 有效列表为空：读不到任何启用方案，拒绝安装而不是回退到猜测路径。
         #expect(environment.manager.detectSchema() == .unavailable)
+        expectInstallRefused(environment, .schemaUnverifiable(
+            "读不到有效的 schema_list（鼠须管数据目录中没有 default.yaml，或列表为空）"
+        ))
+        expectNothingWritten(environment)
+    }
+
+    @Test("user.yaml 的 previously_selected_schema：行尾注释与引号同样按标量解析")
+    func previouslySelectedSchemaIsParsedAsScalar() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            "patch:\n  schema_list:\n    - schema: double_pinyin_abc\n    - schema: double_pinyin_flypy\n",
+            to: defaultCustom(environment)
+        )
+        // librime 在同一个 var 节点下还写入 schema_access_time 等嵌套映射。
+        try write(
+            """
+            var:
+              previously_selected_schema: double_pinyin_flypy # current
+              schema_access_time:
+                double_pinyin_abc: 1700000000
+
+            """,
+            to: userYAML(environment)
+        )
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_flypy"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_flypy")
+
+        _ = try environment.manager.uninstall()
+        try write("var:\n  previously_selected_schema: \"double_pinyin_abc\"\n", to: userYAML(environment))
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_abc"))
+    }
+
+    @Test("schema_list 单槽位 patch 与底层列表合并后再判定启动方案")
+    func schemaListInsertPatchKeepsBaseEntries() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            "schema_list:\n  - schema: double_pinyin_abc\n  - schema: rime_ice\n",
+            to: systemDefault(environment)
+        )
+        // 只在列表前面插入一个条目（librime：值节点写入单个槽位）：
+        // 有效列表是 [flypy, abc, rime_ice]，而不是只剩 flypy。
+        try write(
+            """
+            patch:
+              schema_list/@before 0:
+                schema: double_pinyin_flypy
+
+            """,
+            to: defaultCustom(environment)
+        )
+        // 保存记录指向仍在有效列表里的 rime_ice：引擎启动的是它，不是被插到首位的 flypy。
+        try write("var:\n  previously_selected_schema: rime_ice\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("rime_ice"))
+        expectNothingWritten(environment)
+
+        // 保存记录指向底层列表里的双拼方案 abc：它仍在有效列表中，可以采信。
+        try write("var:\n  previously_selected_schema: double_pinyin_abc\n", to: userYAML(environment))
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_abc"))
+    }
+
+    @Test("schema_list 列表值配单槽位 patch 键：效果无法确认，拒绝安装")
+    func schemaListNestedListPatchIsUnverifiable() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 按 librime ConfigList::SetAt，列表值会原样写进一个槽位形成嵌套列表，
+        // Switcher 遍历时会跳过它——不能把它当成「新增了一个方案」。
+        try write(
+            """
+            patch:
+              schema_list/@next 0:
+                - schema: double_pinyin_flypy
+
+            """,
+            to: defaultCustom(environment)
+        )
+
+        let detection = environment.manager.detectSchema()
+        guard case .unverifiable = detection else {
+            Issue.record("列表值配单槽位 patch 键应判为无法确认，实际: \(detection)")
+            return
+        }
+        let before = treeState(environment)
+        do {
+            _ = try environment.manager.install()
+            Issue.record("效果无法确认的 patch 不应安装")
+        } catch let error as RimePluginError {
+            guard case .schemaUnverifiable = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        expectNothingWritten(environment)
+        #expect(treeState(environment) == before)
+    }
+
+    @Test("schema_list 追加式 patch（/+）同样并入有效列表")
+    func schemaListAppendPatchKeepsBaseEntries() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write("schema_list:\n  - schema: double_pinyin_flypy\n", to: systemDefault(environment))
+        try write(
+            """
+            patch:
+              schema_list/+:
+                - schema: double_pinyin_abc
+
+            """,
+            to: defaultCustom(environment)
+        )
+        // 底层列表只有一个双拼候选，但追加后出现了第二个：无保存记录时不再唯一。
+        #expect(environment.manager.detectSchema() == .ambiguous(["double_pinyin_flypy", "double_pinyin_abc"]))
+    }
+
+    @Test("schema_list 首项带 case 条件且无可采信记录：无法确认启动方案，拒绝安装")
+    func conditionalFirstEntryWithoutRecordIsUnverifiable() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            patch:
+              schema_list:
+                - case: [mode/flypy]
+                  schema: double_pinyin_flypy
+                - schema: double_pinyin_abc
+
+            """,
+            to: defaultCustom(environment)
+        )
+
+        let detection = environment.manager.detectSchema()
+        guard case .unverifiable = detection else {
+            Issue.record("首项带 case 条件时无法确认启动方案，实际: \(detection)")
+            return
+        }
+        expectInstallRefused(environment, .schemaUnverifiable("schema_list 首项带 case: 条件，无法确认启动方案"))
+        expectNothingWritten(environment)
+    }
+
+    @Test("带 case 条件的条目不影响落在无条件条目上的保存记录")
+    func conditionalEntryDoesNotAffectValidRecord() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write(
+            """
+            patch:
+              schema_list:
+                - case: [mode/flypy]
+                  schema: double_pinyin_flypy
+                - schema: double_pinyin_abc
+
+            """,
+            to: defaultCustom(environment)
+        )
+        try write("var:\n  previously_selected_schema: double_pinyin_abc\n", to: userYAML(environment))
+
+        #expect(environment.manager.detectSchema() == .confirmed("double_pinyin_abc"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_abc")
+    }
+
+    @Test("读不到有效 schema_list：拒绝安装，不回退到猜测的方案路径")
+    func missingSchemaListRefusesInstallWithoutGuessing() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try FileManager.default.removeItem(at: systemDefault(environment))
+
+        #expect(environment.manager.detectSchema() == .unavailable)
+        expectInstallRefused(environment, .schemaUnverifiable(
+            "读不到有效的 schema_list（鼠须管数据目录中没有 default.yaml，或列表为空）"
+        ))
+        expectNothingWritten(environment)
+    }
+
+    @Test("default 配置含无法可靠解析的结构：拒绝安装，不把锚点等语法当成方案 ID")
+    func unparsableDefaultConfigurationRefusesInstall() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 锚点写法：朴素逐行解析会把 “&a double_pinyin_flypy” 当成方案 ID 并据此写入文件。
+        try write(
+            """
+            patch:
+              schema_list:
+                - schema: &flypy double_pinyin_flypy
+
+            """,
+            to: defaultCustom(environment)
+        )
+
+        let detection = environment.manager.detectSchema()
+        guard case .unverifiable = detection else {
+            Issue.record("锚点语法应判为无法可靠解析，实际: \(detection)")
+            return
+        }
+        expectInstallRefused(environment, .schemaUnverifiable("default.custom.yaml 含无法可靠解析的 YAML 结构：暂不支持的语法：&flypy double_pinyin_flypy"))
+        expectNothingWritten(environment)
+    }
+
+    @Test("user.yaml 存在但无法解析时同样拒绝：无法区分「没有记录」与「读不到记录」")
+    func unparsableUserYamlRefusesInstall() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        try write("var:\n  previously_selected_schema: \"double_pinyin\n", to: userYAML(environment))
+
+        let detection = environment.manager.detectSchema()
+        guard case .unverifiable = detection else {
+            Issue.record("user.yaml 无法解析时应拒绝，实际: \(detection)")
+            return
+        }
+        let before = treeState(environment)
+        do {
+            _ = try environment.manager.install()
+            Issue.record("user.yaml 无法解析时不应安装")
+        } catch let error as RimePluginError {
+            guard case .schemaUnverifiable = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        expectNothingWritten(environment)
+        #expect(treeState(environment) == before)
     }
 
     @Test("卸载时删除插件失败：精确命中插件删除步骤，配置与清单保持不动")
@@ -881,6 +1448,22 @@ struct RimePluginManagerTests {
         )
         try Data("not a directory".utf8).write(to: backups)
 
+        // 备份根目录的位置被普通文件占着：与其他写入点一样，父目录链校验在任何
+        // 磁盘变更之前拒绝，报的是路径类型而不是备份失败。
+        do {
+            _ = try environment.manager.install()
+            Issue.record("备份目录位置被普通文件占用时应中止安装")
+        } catch let error as RimePluginError {
+            #expect(error == .unsupportedPathState(backups.path, "普通文件"))
+        }
+
+        // 备份根目录不可写：备份本身失败，同样中止且原配置不动。
+        try FileManager.default.removeItem(at: backups)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: backups.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backups.path)
+        }
         do {
             _ = try environment.manager.install()
             Issue.record("备份目录不可用时应中止安装")
@@ -940,6 +1523,189 @@ struct RimePluginManagerTests {
         #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
     }
 
+    /// 用户自己放在 lua/ 目录下的同名插件：没有安装清单能证明它属于鹤影。
+    private func seedForeignPlugin(_ environment: Environment, contents: Data) throws {
+        try FileManager.default.createDirectory(
+            at: environment.paths.pluginFileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try contents.write(to: environment.paths.pluginFileURL)
+    }
+
+    @Test("无清单的预存同名 Lua：直接卸载被拒绝，文件逐字节保留")
+    func uninstallRefusesForeignPluginWithoutManifest() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let foreign = Data("-- 用户自己的 heying_notifier.lua\nreturn { func = function() return 2 end }\n".utf8)
+        try seedForeignPlugin(environment, contents: foreign)
+        let userCustom = "patch:\n  \"menu/page_size\": 9\n"
+        try Data(userCustom.utf8).write(to: environment.custom)
+
+        do {
+            _ = try environment.manager.uninstall()
+            Issue.record("没有安装清单时不得删除预存的同名插件文件")
+        } catch let error as RimePluginError {
+            guard case .pluginOwnershipUnproven(let path) = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+            #expect(path == environment.paths.pluginFileURL.path)
+        }
+
+        // 逐字节保留；用户配置未被触碰；没有留下清单，也没有产生备份目录。
+        #expect(try Data(contentsOf: environment.paths.pluginFileURL) == foreign)
+        #expect(try String(contentsOf: environment.custom, encoding: .utf8) == userCustom)
+        #expect(environment.manager.installedManifest() == nil)
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.backupsDirectory.path))
+    }
+
+    @Test("无清单的预存同名 Lua：安装拒绝覆盖，不注入配置、不写清单")
+    func installRefusesForeignPluginWithoutManifest() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let foreign = Data("-- 用户自己的 heying_notifier.lua\n".utf8)
+        try seedForeignPlugin(environment, contents: foreign)
+        let userCustom = "patch:\n  \"menu/page_size\": 9\n"
+        try Data(userCustom.utf8).write(to: environment.custom)
+
+        do {
+            _ = try environment.manager.install()
+            Issue.record("没有安装清单时不得覆盖预存的同名插件文件")
+        } catch let error as RimePluginError {
+            guard case .pluginOwnershipUnproven(let path) = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+            #expect(path == environment.paths.pluginFileURL.path)
+        }
+
+        #expect(try Data(contentsOf: environment.paths.pluginFileURL) == foreign)
+        #expect(try String(contentsOf: environment.custom, encoding: .utf8) == userCustom)
+        #expect(environment.manager.installedManifest() == nil)
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.backupsDirectory.path))
+    }
+
+    @Test("无清单的预存同名 Lua：安装后卸载的完整序列里文件逐字节保留、零副作用")
+    func installThenUninstallPreservesForeignPluginByteForByte() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let foreign = Data("-- 用户自己的 heying_notifier.lua\n-- 第二行\n\n".utf8)
+        try seedForeignPlugin(environment, contents: foreign)
+        let userCustom = "patch:\n  \"menu/page_size\": 9\n"
+        try Data(userCustom.utf8).write(to: environment.custom)
+
+        for installFirst in [true, false] {
+            do {
+                if installFirst {
+                    _ = try environment.manager.install()
+                } else {
+                    _ = try environment.manager.uninstall()
+                }
+                Issue.record("无清单时安装与卸载都必须拒绝")
+            } catch let error as RimePluginError {
+                guard case .pluginOwnershipUnproven = error else {
+                    Issue.record("错误类型不符: \(error)")
+                    return
+                }
+            }
+            #expect(try Data(contentsOf: environment.paths.pluginFileURL) == foreign)
+            #expect(try String(contentsOf: environment.custom, encoding: .utf8) == userCustom)
+            #expect(environment.manager.installedManifest() == nil)
+        }
+
+        // 与目录初始状态完全一致：没有清单、没有备份、没有多出任何文件。
+        #expect(!FileManager.default.fileExists(atPath: environment.manager.installedManifestURL.path))
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.backupsDirectory.path))
+    }
+
+    @Test("预存文件与随应用打包的插件逐字节相同但无清单：同样不接管")
+    func installRefusesIdenticalPluginWithoutManifest() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        let bundled = try Data(contentsOf: Self.packageRoot.appendingPathComponent("Resources/rime/heying_notifier.lua"))
+        try seedForeignPlugin(environment, contents: bundled)
+
+        do {
+            _ = try environment.manager.install()
+            Issue.record("文件内容相同不等于所有权证明，无清单时仍应拒绝")
+        } catch let error as RimePluginError {
+            guard case .pluginOwnershipUnproven = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: environment.paths.pluginFileURL) == bundled)
+        #expect(!FileManager.default.fileExists(atPath: environment.custom.path))
+        #expect(environment.manager.installedManifest() == nil)
+    }
+
+    @Test("插件安装后被修改：重装同样拒绝覆盖，修改内容保留")
+    func installRefusesModifiedPlugin() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        _ = try environment.manager.install()
+        let modified = Data("-- 用户在安装后做的修改\n".utf8)
+        try modified.write(to: environment.paths.pluginFileURL)
+        let customBefore = try String(contentsOf: environment.custom, encoding: .utf8)
+
+        do {
+            _ = try environment.manager.install()
+            Issue.record("插件被修改后重装不应静默覆盖用户的修改")
+        } catch let error as RimePluginError {
+            guard case .installedFileModified(let path) = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+            #expect(path == environment.paths.pluginFileURL.path)
+        }
+        #expect(try Data(contentsOf: environment.paths.pluginFileURL) == modified)
+        #expect(try String(contentsOf: environment.custom, encoding: .utf8) == customBefore)
+    }
+
+    @Test("安装清单证明所有权：重装可替换插件，卸载可移除")
+    func manifestProvesOwnershipForReplaceAndRemoval() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        _ = try environment.manager.install()
+        // 清单存在且哈希一致：重装允许覆盖，并按新内容更新清单。
+        let result = try environment.manager.install()
+        #expect(result.alreadyInstalled)
+        let manifest = try #require(environment.manager.installedManifest())
+        #expect(manifest.pluginSHA256 == sha256(try Data(contentsOf: environment.paths.pluginFileURL)))
+
+        _ = try environment.manager.uninstall()
+        #expect(!FileManager.default.fileExists(atPath: environment.paths.pluginFileURL.path))
+        #expect(environment.manager.installedManifest() == nil)
+    }
+
+    @Test("插件文件已不存在且无清单：卸载拒绝，不猜测清理任何配置")
+    func uninstallWithoutManifestOrPluginRefusesToGuess() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 清单丢失后插件也已被手动删除；配置里可能留有带标记的注入块，
+        // 但没有清单就无法定位，绝不按猜测的方案路径去改写文件。
+        let orphan = "patch:\n  \"menu/page_size\": 9\n# [HeYing] begin\n# [HeYing] end\n"
+        try Data(orphan.utf8).write(to: environment.custom)
+
+        do {
+            _ = try environment.manager.uninstall()
+            Issue.record("无清单且无插件时不得猜测清理范围")
+        } catch let error as RimePluginError {
+            guard case .pluginOwnershipUnproven = error else {
+                Issue.record("错误类型不符: \(error)")
+                return
+            }
+        }
+        #expect(try String(contentsOf: environment.custom, encoding: .utf8) == orphan)
+    }
+
     @Test("卸载只移除带标记的注入块，保留用户同名文本")
     func uninstallPreservesUserTextThatLooksLikeMarker() throws {
         let environment = try makeEnvironment()
@@ -986,6 +1752,322 @@ struct RimePluginManagerTests {
         _ = try environment.manager.uninstall()
 
         #expect(!FileManager.default.fileExists(atPath: result.configurationPath.path))
+    }
+
+    private func writeManifest(_ manifest: RimeInstalledManifest, to environment: Environment) throws {
+        try JSONEncoder().encode(manifest).write(
+            to: environment.manager.installedManifestURL,
+            options: .atomic
+        )
+    }
+
+    // MARK: - 安装是否仍然有效（状态不能只看插件文件是否存在）
+
+    @Test("安装记录与当前 Rime 配置对不上：显示「安装已失效」而不是「已安装，待连接」")
+    func staleInstallIsReportedAsNeedingRepair() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        _ = try environment.manager.install()
+        #expect(environment.manager.status(runtimeConnected: false) == .installedNotConnected)
+
+        // 复现行尾注释缺陷留下的现场：清单里的方案 ID 带着注释文本，注入落在一个
+        // 鼠须管永远不会加载的文件名上。插件文件存在，Rime 实际没有加载它。
+        let staleSchemaID = "double_pinyin_flypy  # 小鹤双拼（默认）"
+        let staleTarget = environment.rime.appendingPathComponent("\(staleSchemaID).custom.yaml")
+        let pluginData = try Data(contentsOf: environment.paths.pluginFileURL)
+        let staleData = try Data(contentsOf: environment.custom)
+        try staleData.write(to: staleTarget, options: .atomic)
+        try FileManager.default.removeItem(at: environment.custom)
+        try writeManifest(
+            RimeInstalledManifest(
+                schemaID: staleSchemaID,
+                installedAt: "2026-12-13T05:58:30Z",
+                pluginPath: environment.paths.pluginFileURL.path,
+                pluginSHA256: sha256(pluginData),
+                configurationPath: staleTarget.path,
+                configurationSHA256: sha256(staleData),
+                configurationExistedBefore: true
+            ),
+            to: environment
+        )
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        #expect(environment.manager.status(runtimeConnected: false) == .installNeedsRepair)
+        // 已连接说明 Rime 确实加载了插件，以运行时事实为准。
+        #expect(environment.manager.status(runtimeConnected: true) == .connected)
+
+        // 重新安装：错误文件名上的注入被迁移掉，安装落到当前启动方案的配置文件。
+        let reinstalled = try environment.manager.install()
+        #expect(reinstalled.schemaID == "double_pinyin_flypy")
+        #expect(!FileManager.default.fileExists(atPath: staleTarget.path))
+        #expect(environment.manager.installedManifest()?.schemaID == "double_pinyin_flypy")
+        #expect(environment.manager.status(runtimeConnected: false) == .installedNotConnected)
+
+        // 注入条目被用户删掉：插件文件还在，但配置里已经没有处理器。
+        try write("patch:\n  \"key_binder/bindings/+\": []\n", to: environment.custom)
+        #expect(environment.manager.status(runtimeConnected: false) == .installNeedsRepair)
+        _ = try environment.manager.install()
+        #expect(environment.manager.status(runtimeConnected: false) == .installedNotConnected)
+
+        // 启动方案换成另一个双拼：插件只注入在旧方案的配置里，不会被加载。
+        try write(
+            "patch:\n  schema_list:\n    - schema: double_pinyin_flypy\n    - schema: double_pinyin_abc\n",
+            to: defaultCustom(environment)
+        )
+        // 多个候选且无可采信记录：识别不出启动方案，不能断言安装失效。
+        #expect(environment.manager.status(runtimeConnected: false) == .installedNotConnected)
+        try write("var:\n  previously_selected_schema: double_pinyin_abc\n", to: userYAML(environment))
+        #expect(environment.manager.status(runtimeConnected: false) == .installNeedsRepair)
+
+        // 用户只是暂时切到非双拼方案：原方案的安装并没有失效。
+        try write(
+            "patch:\n  schema_list:\n    - schema: double_pinyin_flypy\n    - schema: rime_ice\n",
+            to: defaultCustom(environment)
+        )
+        try write("var:\n  previously_selected_schema: rime_ice\n", to: userYAML(environment))
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        #expect(environment.manager.status(runtimeConnected: false) == .installedNotConnected)
+    }
+
+    // MARK: - 真实配置形态
+
+    @Test("真实配置形态：default.custom.yaml 的行尾注释不进方案 ID，注入写进能被加载的文件")
+    func trailingCommentsInDefaultCustomDoNotLeakIntoSchemaID() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 与故障现场一致：雾凇自带的 default.yaml 被这份 default.custom.yaml 整表覆盖，
+        // 两个条目都带行尾注释，user.yaml 里没有保存过方案选择。
+        try write(
+            "schema_list:\n  - schema: rime_ice               # 雾凇拼音（全拼）\n"
+                + "  - schema: double_pinyin          # 自然码双拼\n",
+            to: userDefault(environment)
+        )
+        try write(
+            """
+            patch:
+              schema_list:
+                - schema: double_pinyin_flypy  # 小鹤双拼（默认）
+                - schema: rime_ice             # 雾凇拼音（全拼备用）
+
+            """,
+            to: defaultCustom(environment)
+        )
+
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        let result = try environment.manager.install()
+        #expect(result.schemaID == "double_pinyin_flypy")
+        #expect(result.configurationPath.path == environment.custom.path)
+        #expect(environment.manager.installedManifest()?.schemaID == "double_pinyin_flypy")
+        let names = try FileManager.default.contentsOfDirectory(atPath: environment.rime.path)
+        #expect(!names.contains { $0.contains("#") })
+    }
+
+    @Test("发行版自带的 default.yaml 使用流式集合：与方案识别无关的段落不能让整份配置无法解析")
+    func distributionDefaultYAMLWithFlowSyntaxDoesNotBlockDetection() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 改写自雾凇拼音的 default.yaml：标点、按键绑定、正则段落用了「引号键 + 空格 +
+        // 冒号」与单行流式映射 / 序列（含嵌套）。这些段落与方案识别无关，但必须能读过去。
+        try write(
+            """
+            config_version: '2026-02-06'
+            schema_list:
+              - schema: rime_ice               # 雾凇拼音（全拼）
+              - schema: double_pinyin_flypy    # 小鹤双拼
+            menu:
+              page_size: 5  # 候选词个数
+              select_last_character: "bracketright"  # 右中括号 ]
+            switcher:
+              hotkeys:
+                - { when: always, toggle: ascii_punct, accept: Control+Shift+3 }  # 切换中英标点
+                - F4
+              save_options:
+                - full_shape
+                - traditionalization
+              switch_key:
+                Caps_Lock: clear      # commit_code | commit_text | clear
+                Shift_L: commit_code
+            ascii_composer:
+              good_old_caps_lock: true  # true | false
+            punctuator:
+              full_shape:
+                ' ' : { commit: '　' }
+                '''' : { pair: [ '‘', '’' ] }
+                '"' : { pair: [ '“', '”' ] }
+                ':' : { commit: ： }
+                '\\' : [ 、, ＼ ]
+                '[' : [ 「, 【, 〔, ［ ]
+                '<' : [ 《, 〈, «, ‹ ]
+              half_shape:
+                ',' : { commit: ， }
+                '<' : [ 《, 〈, «, ‹ ]
+            recognizer:
+              patterns:
+                email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"  # email @ 之后不上屏
+                uppercase: "[A-Z][-_+.'0-9A-Za-z]*$"
+            key_binder:
+              bindings:
+                - {accept: KP_1, send: 1, when: composing}
+                - { when: composing, accept: Alt+Left, send: Shift+Left }
+
+            """,
+            to: userDefault(environment)
+        )
+
+        // 用户目录的 default.yaml 整体遮蔽数据包里的同名文件：启动方案是列表首项的全拼。
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("rime_ice"))
+        expectInstallRefused(environment, .schemaNotDoublePinyin("rime_ice"))
+
+        try write(
+            """
+            patch:
+              schema_list:
+                - schema: double_pinyin_flypy  # 小鹤双拼（默认）
+                - schema: rime_ice             # 雾凇拼音（全拼备用）
+
+            """,
+            to: defaultCustom(environment)
+        )
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_flypy")
+    }
+
+    // MARK: - 鼠须管的安装位置与数据布局
+
+    @Test("新版鼠须管的数据布局：default.yaml 直接在 Contents/SharedSupport 下")
+    func flatSharedSupportLayoutIsRecognized() throws {
+        let environment = try makeEnvironment(layout: .flat)
+        defer { cleanup(environment) }
+
+        #expect(environment.paths.squirrelInstalled)
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_flypy")
+
+        // 数据包自带的 default.custom.yaml 同样按平铺位置查找。
+        let bundledCustom = environment.paths.systemSquirrelPath
+            .appendingPathComponent("Contents/SharedSupport/default.custom.yaml")
+        try write("patch:\n  schema_list:\n    - schema: double_pinyin_abc\n", to: bundledCustom)
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_abc"))
+    }
+
+    @Test("仅用户级安装鼠须管（~/Library/Input Methods）：同样识别方案并安装")
+    func userLevelSquirrelIsSupported() throws {
+        for layout in [SquirrelDataLayout.legacy, .flat] {
+            let environment = try makeEnvironment(systemSquirrel: false, userSquirrel: true, layout: layout)
+            defer { cleanup(environment) }
+
+            #expect(environment.paths.squirrelInstalled)
+            #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+            let result = try environment.manager.install()
+            #expect(result.schemaID == "double_pinyin_flypy")
+            #expect(result.configurationPath.lastPathComponent == "double_pinyin_flypy.custom.yaml")
+        }
+    }
+
+    @Test("系统级与用户级各装一份鼠须管：两份配置结论一致才采信，不一致拒绝猜测")
+    func twoSquirrelInstallsMustAgree() throws {
+        let agreeing = try makeEnvironment(userSquirrel: true, layout: .flat)
+        defer { cleanup(agreeing) }
+        #expect(agreeing.manager.detectSchema() == .unique("double_pinyin_flypy"))
+
+        let disagreeing = try makeEnvironment(
+            userSquirrel: true,
+            layout: .flat,
+            userSquirrelDefaultYAML: "schema_list:\n  - schema: double_pinyin_abc\n"
+        )
+        defer { cleanup(disagreeing) }
+        guard case .unverifiable(let reason) = disagreeing.manager.detectSchema() else {
+            Issue.record("两份鼠须管的配置结论不一致时应判为无法确认，实际: \(disagreeing.manager.detectSchema())")
+            return
+        }
+        #expect(reason.contains("系统级与用户级"))
+        expectInstallRefused(disagreeing, .schemaUnverifiable(reason))
+        expectNothingWritten(disagreeing)
+    }
+
+    // MARK: - patch 的应用顺序
+
+    @Test("patch 按键排序应用（librime ConfigMap 是 std::map）：书写顺序不改变结果")
+    func patchEntriesAreAppliedInSortedKeyOrder() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+
+        // 整表写在单槽位插入之后：按书写顺序会先插入双拼、再被全拼整表覆盖；
+        // librime 按键排序先应用 schema_list 再应用 schema_list/@before 0，
+        // 有效列表是 [flypy, luna_pinyin]，启动方案为双拼。
+        try write(
+            """
+            patch:
+              schema_list/@before 0:
+                schema: double_pinyin_flypy
+              schema_list:
+                - schema: luna_pinyin
+
+            """,
+            to: defaultCustom(environment)
+        )
+        #expect(environment.manager.detectSchema() == .unique("double_pinyin_flypy"))
+        #expect(try environment.manager.install().schemaID == "double_pinyin_flypy")
+        _ = try environment.manager.uninstall()
+
+        // 镜像写法：按键排序后全拼被插到首位，启动方案不是双拼——不能因为它在
+        // 书写顺序里靠后、被整表覆盖，就认定双拼会启动并替它写入配置。
+        try write(
+            """
+            patch:
+              schema_list/@before 0:
+                schema: luna_pinyin
+              schema_list:
+                - schema: double_pinyin_flypy
+
+            """,
+            to: defaultCustom(environment)
+        )
+        #expect(environment.manager.detectSchema() == .notDoublePinyin("luna_pinyin"))
+    }
+
+    // MARK: - 备份目录的父目录链
+
+    @Test("备份根目录是符号链接：任何写入之前拒绝，不穿透到链接目标")
+    func symlinkedBackupRootIsRefused() throws {
+        let environment = try makeEnvironment()
+        defer { cleanup(environment) }
+        try FileManager.default.createDirectory(
+            at: environment.paths.appSupportDirectory,
+            withIntermediateDirectories: true
+        )
+        let outside = environment.home.appendingPathComponent("outside-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: environment.paths.backupsDirectory,
+            withDestinationURL: outside
+        )
+
+        expectInstallRefused(
+            environment,
+            .unsupportedPathState(environment.paths.backupsDirectory.path, "符号链接")
+        )
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+
+        // 卸载同样先备份：安装正常完成后把备份根目录换成链接，卸载必须拒绝且不留下改动。
+        try FileManager.default.removeItem(at: environment.paths.backupsDirectory)
+        _ = try environment.manager.install()
+        try FileManager.default.removeItem(at: environment.paths.backupsDirectory)
+        try FileManager.default.createSymbolicLink(
+            at: environment.paths.backupsDirectory,
+            withDestinationURL: outside
+        )
+        let before = treeState(environment)
+        do {
+            _ = try environment.manager.uninstall()
+            Issue.record("备份根目录是符号链接时应当拒绝卸载")
+        } catch let error as RimePluginError {
+            #expect(error == .unsupportedPathState(environment.paths.backupsDirectory.path, "符号链接"))
+        }
+        #expect(treeState(environment) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
     }
 
     @Test("未安装鼠须管时拒绝安装")

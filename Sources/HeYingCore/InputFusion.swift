@@ -51,6 +51,9 @@ public struct FusionSnapshot: Equatable, Sendable {
     public var rimeConnected: Bool
     public var rimePluginInstalled: Bool
     public var asciiMode: Bool
+    /// 当前输入源形态：只有鼠须管（双拼）会同步 Rime；全拼与英文只高亮按键。
+    /// 展示层据此区分「全拼输入」与「英文输入」，行为上两者一致。
+    public var inputSourceKind: InputSourceKind
     public var paused: Bool
     public var missingPermission: Bool
     public var blacklisted: Bool
@@ -70,7 +73,7 @@ public enum FusionEvent: Equatable, Sendable {
     case keyUp(PhysicalKeyEvent)
     case rime(RimeWireEvent)
     case frontmostAppChanged(String?)
-    case inputSourceChanged(isSquirrel: Bool)
+    case inputSourceChanged(kind: InputSourceKind)
     case mouseClicked
     case permissionChanged(granted: Bool)
     case rimeAvailabilityChanged(installed: Bool)
@@ -89,17 +92,21 @@ public struct InputFusion: Sendable {
     public private(set) var highlights: KeyHighlightState
     public private(set) var revision: Int
     public private(set) var frontmostBundleID: String?
-    public private(set) var inputSourceIsSquirrel: Bool
+    public private(set) var inputSourceKind: InputSourceKind
     public private(set) var missingPermission: Bool
     public private(set) var paused: Bool
     public private(set) var rimePluginInstalled: Bool
     public private(set) var rimeSessionActive: Bool
     public private(set) var rimeAsciiMode: Bool
-    public private(set) var suppressRime: Bool
     /// 非空 commit 之后、收到 Rime 清空组合的空 update 之前的组合生命周期闸门。
     public private(set) var awaitingPostCommitClear: Bool
     /// commit 闸门开启时刻；超过 `postCommitGateTimeout` 仍无空 update 即按已丢失处理。
     private var postCommitGateOpenedAt: TimeInterval?
+    /// 部分上屏（commit 的编码是已观察完整组合编码的严格前缀）后正在等待剩余编码：
+    /// 剩余编码与已上屏前缀同段续写，不得拆成两张卡片。
+    public private(set) var partialCommitAwaitingRest: Bool
+    /// 最近一次 commit 事件携带的按键代数（旧版插件为 nil）。
+    private var commitEpoch: Int?
     /// commit 时预期随后出现的 auto-select 剩余编码（Speller set_input(rest) 的产物）。
     private var expectedRestAfterCommit: String
     /// commit 事件之后按下的、应产生回显的物理按键数（字母 / 退格）。
@@ -108,10 +115,14 @@ public struct InputFusion: Sendable {
     private var lastFullCompositionCode: String
     /// 冷启动 / 环境复位后遇到进行中的旧组合：等待空组合边界再同步下一段。
     public private(set) var awaitingCompositionBoundary: Bool
-    /// 边界检查武装位：武装期间首个无物理输入对应的非空 update 进入边界等待。
+    /// 边界等待期间记录的旧组合 commit 按键代数（nil = 尚未等到 commit 或旧版插件）。
+    /// 高于该代数的事件证明旧组合已收尾且用户开始了新输入。
+    private var boundaryWaitCommitEpoch: Int?
+    /// 边界检查武装位：武装期间首个无法由已观察物理输入解释的组合事件进入边界等待。
     private var boundaryCheckArmed: Bool
-    /// 本次会话启动以来是否出现过物理输入（按键 / 鼠标）。
-    private var sawPhysicalInputSinceSessionStart: Bool
+    /// 本次武装以来观察到的物理字母按键数。旧组合编码的长度超过它能解释的范围
+    /// 时（用户只按了一个新键不能证明完整旧组合都是新输入），进入边界等待。
+    private var lettersObservedSinceArm: Int
     /// 最近一次「应产生 Rime 回显却还没等到」的中文按键计数（字母 / 退格）。
     public private(set) var keysAwaitingRimeEcho: Int
     /// 最早一个仍在等待 Rime 回显的按键时刻。
@@ -123,7 +134,7 @@ public struct InputFusion: Sendable {
     public init(
         configuration: FusionConfiguration = FusionConfiguration(),
         now: TimeInterval = HeYingClock.now,
-        inputSourceIsSquirrel: Bool = true,
+        inputSourceKind: InputSourceKind = .doublePinyin,
         missingPermission: Bool = false
     ) {
         self.configuration = configuration
@@ -132,22 +143,24 @@ public struct InputFusion: Sendable {
         self.highlights = KeyHighlightState()
         self.revision = 0
         self.frontmostBundleID = nil
-        self.inputSourceIsSquirrel = inputSourceIsSquirrel
+        self.inputSourceKind = inputSourceKind
         self.missingPermission = missingPermission
         self.paused = false
         self.rimePluginInstalled = false
         self.rimeSessionActive = false
         self.rimeAsciiMode = false
-        self.suppressRime = false
         self.awaitingPostCommitClear = false
         self.postCommitGateOpenedAt = nil
+        self.partialCommitAwaitingRest = false
+        self.commitEpoch = nil
         self.expectedRestAfterCommit = ""
         self.keysTypedAfterCommit = 0
         self.lastFullCompositionCode = ""
         self.awaitingCompositionBoundary = false
-        // 冷启动：武装边界检查，首个无物理输入对应的非空 update 视为进行中的旧组合。
+        self.boundaryWaitCommitEpoch = nil
+        // 冷启动：武装边界检查，首个无法由已观察物理输入解释的组合事件视为旧组合。
         self.boundaryCheckArmed = true
-        self.sawPhysicalInputSinceSessionStart = false
+        self.lettersObservedSinceArm = 0
         self.keysAwaitingRimeEcho = 0
         self.firstAwaitingEchoAt = nil
         self.now = now
@@ -155,7 +168,8 @@ public struct InputFusion: Sendable {
     }
 
     public var asciiMode: Bool {
-        rimeConnected ? rimeAsciiMode : !inputSourceIsSquirrel
+        guard inputSourceKind == .doublePinyin else { return true }
+        return rimeConnected ? rimeAsciiMode : false
     }
 
     public var blacklisted: Bool {
@@ -172,10 +186,15 @@ public struct InputFusion: Sendable {
     /// 超时即可判定插件失活，从待回显按键起计时，不机械等待固定空闲时长。
     public static let rimeEchoTimeout: TimeInterval = 2.0
 
-    /// 有效连接状态。纯空闲永远保持待命（不因固定时间无事件断开）；
-    /// 失活由 `refreshRimeLiveness()` 的短促回显超时主动触发。
+    /// 有效连接状态。Rime 事件只可能来自鼠须管输入源，切到全拼 / 英文后
+    /// 立即视为未连接（后续按键只高亮，不再按双拼还原，也不进入回显等待）；
+    /// 纯空闲永远保持待命（不因固定时间无事件断开），失活由
+    /// `refreshRimeLiveness()` 的短促回显超时主动触发。
     public var rimeConnected: Bool {
-        guard rimePluginInstalled, rimeSessionActive, !paused, lastRimeEventAt != nil else { return false }
+        guard inputSourceKind == .doublePinyin,
+              rimePluginInstalled, rimeSessionActive, !paused, lastRimeEventAt != nil else {
+            return false
+        }
         return true
     }
 
@@ -197,10 +216,18 @@ public struct InputFusion: Sendable {
     }
 
     public mutating func applyConfiguration(_ configuration: FusionConfiguration) {
+        // 与前台切换共用一套迁移逻辑：设置在不动前台应用的情况下改变黑名单归属时，
+        // 同样要复位环境（丢弃旧组合、清闸门与回显计数、重新武装启动边界），
+        // 不遗留旧组合编码、commit 闸门或回显计数。
+        let wasBlacklisted = blacklisted
         self.configuration = configuration
+        let nowBlacklisted = blacklisted
         session.setHistoryLimit(configuration.historyLimit)
         hint.updateConfiguration(mode: configuration.hintMode, threshold: configuration.stutterThreshold)
         highlights.prune(at: now, fadeDuration: configuration.keyFadeDuration)
+        if frontmostBundleID != nil, nowBlacklisted != wasBlacklisted {
+            runBlacklistTransition(entered: nowBlacklisted)
+        }
         revision += 1
     }
 
@@ -219,6 +246,7 @@ public struct InputFusion: Sendable {
             rimeConnected: rimeConnected,
             rimePluginInstalled: rimePluginInstalled,
             asciiMode: asciiMode,
+            inputSourceKind: inputSourceKind,
             paused: paused,
             missingPermission: missingPermission,
             blacklisted: blacklisted,
@@ -245,8 +273,8 @@ public struct InputFusion: Sendable {
             handleRimeEvent(rimeEvent)
         case .frontmostAppChanged(let bundleID):
             handleFrontmostApp(bundleID)
-        case .inputSourceChanged(let isSquirrel):
-            handleInputSource(isSquirrel: isSquirrel)
+        case .inputSourceChanged(let kind):
+            handleInputSource(kind)
         case .mouseClicked:
             handleMouseClick()
         case .permissionChanged(let granted):
@@ -294,11 +322,10 @@ public struct InputFusion: Sendable {
             return
         }
 
-        // 会话内出现过真实物理输入：其后的 Rime 非空 update 不再视为旧组合回声。
-        sawPhysicalInputSinceSessionStart = true
-
         switch event.key {
         case .letter(let character):
+            // 已观察的真实字母按键：边界检查用「编码能否被这些键完全解释」判定旧组合。
+            lettersObservedSinceArm += 1
             if rimeConnected {
                 // 连接状态下字母必然触发 Rime update 回显；记入待回声计数用于失活判定。
                 keysAwaitingRimeEcho += 1
@@ -334,7 +361,7 @@ public struct InputFusion: Sendable {
             if awaitingCompositionBoundary {
                 break
             }
-            let outcome = session.backspace(rimeConnected: rimeConnected)
+            let outcome = session.backspace()
             // 闸门开启期间退格在 Rime 侧（组合已清空）与本地都不会有任何效果：
             // 不计入 commit 后按键数，避免让紧随的陈旧回声被误判为新组合回显。
             if outcome != .none, awaitingPostCommitClear {
@@ -350,6 +377,11 @@ public struct InputFusion: Sendable {
         case .escape:
             if rimeConnected {
                 // Rime 仍是权威；先乐观清空，随后以 update 事件为准。
+                // Esc 在组合非空时必然触发 Rime 清空回显，计入待回显用于失活判定。
+                if session.currentHasContent, !awaitingPostCommitClear {
+                    keysAwaitingRimeEcho += 1
+                    if firstAwaitingEchoAt == nil { firstAwaitingEchoAt = event.timestamp }
+                }
                 session.setPendingKeys("")
                 hint.setParagraphActive(session.currentHasContent)
             } else {
@@ -361,11 +393,12 @@ public struct InputFusion: Sendable {
         case .space, .enter, .digit, .up, .down, .left, .right:
             if rimeConnected, session.currentHasContent, !awaitingPostCommitClear {
                 switch event.key {
-                case .space, .enter, .digit:
-                    // 空格 / 回车 / 数字在组合非空时是选字或上屏操作，Rime 必然
-                    // 产生 commit / update 回显；计入待回声用于失活判定，
-                    // 避免插件失活后按空格面板无反馈也永不降级。
-                    // 方向键只移动光标 / 翻页，可能不触发 update，不计入。
+                case .space, .enter:
+                    // 空格 / 回车在组合非空时是选字或上屏操作：express_editor 下必然
+                    // 产生 commit 回显，fluid_editor 下由 select 快照回显（插件订阅
+                    // select_notifier）；计入待回声用于失活判定。
+                    // 数字键可能只是翻页 / 选候选且不产生任何事件，方向键只移动光标，
+                    // 均不计入，避免把正常操作误判成插件失活。
                     keysAwaitingRimeEcho += 1
                     if firstAwaitingEchoAt == nil { firstAwaitingEchoAt = event.timestamp }
                 default:
@@ -397,8 +430,17 @@ public struct InputFusion: Sendable {
         rimeSessionActive = true
         rimeAsciiMode = event.asciiMode
         lastRimeEventAt = event.receivedAt
-        keysAwaitingRimeEcho = 0
-        firstAwaitingEchoAt = nil
+        // 早于待回显按键到达的事件（如代际更替的残留）不重置回显等待，
+        // 否则失活判定会被陈旧事件永久掩盖。
+        switch firstAwaitingEchoAt {
+        case nil:
+            keysAwaitingRimeEcho = 0
+        case let awaiting? where event.receivedAt >= awaiting:
+            keysAwaitingRimeEcho = 0
+            firstAwaitingEchoAt = nil
+        default:
+            break
+        }
 
         if paused || blacklisted || missingPermission {
             return
@@ -411,13 +453,20 @@ public struct InputFusion: Sendable {
                 session.discardCurrent()
             }
             hint.setParagraphActive(false)
-            suppressRime = false
-            // 中英往返会重建组合：旧闸门的等待对象已不存在，一并清除，
-            // 避免回到中文后的首条 update 被陈旧闸门短暂压住。
+            // 中英往返会重建组合（AsciiComposer 进入 ascii 时清空组合且不发
+            // update_notifier）：旧闸门、边界等待与完整组合记忆的等待对象都已
+            // 不存在，必须成对清除。只清代数锚、保留等待位会让边界等待退化成
+            // 「无锚永久等待」，吞掉回中文后的第一段输入；陈旧的完整组合编码
+            // 则会把新上屏误判成部分上屏。
             awaitingPostCommitClear = false
             postCommitGateOpenedAt = nil
+            partialCommitAwaitingRest = false
+            commitEpoch = nil
             expectedRestAfterCommit = ""
             keysTypedAfterCommit = 0
+            awaitingCompositionBoundary = false
+            boundaryWaitCommitEpoch = nil
+            lastFullCompositionCode = ""
         }
 
         if asciiMode {
@@ -425,90 +474,151 @@ public struct InputFusion: Sendable {
         }
 
         // —— 启动边界等待（需求文档：鹤影启动前 Rime 已在输入中，等下一段再同步）——
-        // 冷启动 / 环境复位武装后，首个无物理输入对应的非空 update（或携带进行中
-        // 组合的 hello）只能来自 HeYing 错过开头的旧组合；进入等待后旧组合的全部
-        // 事件都被抑制，直到空组合边界（空 update / 空 hello）或旧组合 commit 收尾。
-        // 等待期间物理按键不再解除武装——用户可能只是在向旧组合里继续输入。
+        // 冷启动 / 环境复位武装后，首个「编码无法由已观察物理输入完全解释」的组合
+        // 事件（非空 update / select / hello，或非空编码的 commit——含首条事件就是
+        // 旧组合上屏的情况）属于鹤影错过开头的旧组合；进入等待后旧组合的全部事件
+        // 都被抑制，直到空组合边界（空 update / 空 hello）、旧组合 commit 收尾
+        // （无代数的旧版插件），或带代数时旧组合 commit 之后到达的空组合边界 /
+        // 更高代数的新物理键事件（见下方等待分支）。
+        // 用户只按一个新物理键不能证明完整旧组合都是新输入：已敲键数少于编码长度
+        // 时仍然进入等待。等待期间物理按键只保留高亮。
+        // 纯标点等无字母编码是原子事件（只有新按键才可能产生），不触发等待。
         // 此等待刻意不设超时：旧组合可以合法地长期挂着（用户翻候选页），
         // 「等下一段再同步」是需求文档的明确语义；失活判定不受影响——插件死掉时
         // 根本不会有事件到达本函数，回声超时照常触发。
-        if boundaryCheckArmed, !awaitingCompositionBoundary,
-           !sawPhysicalInputSinceSessionStart,
-           (event.kind == .update && !event.code.isEmpty)
-               || (event.kind == .hello && !event.code.isEmpty) {
+        let isStaleCompositionCode = !codeIsExplainableByObservedInput(event.code)
+        if boundaryCheckArmed, !awaitingCompositionBoundary, isStaleCompositionCode,
+           (isCompositionSnapshot(event.kind) && !event.code.isEmpty)
+               || (event.kind == .hello && !event.code.isEmpty)
+               || (event.kind == .commit && !normalizeCode(event.code).isEmpty) {
             awaitingCompositionBoundary = true
+            // 本地乐观编码属于被旧组合吞掉的按键（它们已进入旧组合的编码尾部），
+            // 静默丢弃，不显示缺了开头或编码错位的残缺内容。
+            session.discardCurrent()
+            hint.setParagraphActive(false)
         }
         if awaitingCompositionBoundary {
             switch event.kind {
-            case .update where event.code.isEmpty, .hello where event.code.isEmpty:
+            case .update where event.code.isEmpty,
+                 .select where event.code.isEmpty,
+                 .hello where event.code.isEmpty:
                 // 空组合边界到达；该事件本身继续按正常路径收尾。
                 awaitingCompositionBoundary = false
                 boundaryCheckArmed = false
+                boundaryWaitCommitEpoch = nil
             case .commit:
-                // 旧组合的上屏不同步显示（会缺开头按键）；其 Clear 即边界。
-                awaitingCompositionBoundary = false
-                boundaryCheckArmed = false
+                // 旧组合的上屏不同步显示（会缺开头按键）。librime 的 Commit()
+                // 之后必然紧跟 Clear()：带按键代数时保持等待到空组合边界，期间
+                // 同代事件（含冷启动部分上屏的剩余编码）继续被抑制；无代数
+                // （旧版插件）无法区分剩余编码与新输入，按缺 Clear 语义立即
+                // 恢复同步，避免丢失 Clear 时长时间抑制新输入。
+                if event.keyEpoch != nil {
+                    boundaryWaitCommitEpoch = event.keyEpoch
+                } else {
+                    awaitingCompositionBoundary = false
+                    boundaryCheckArmed = false
+                    boundaryWaitCommitEpoch = nil
+                }
                 revision += 1
                 return
             default:
-                revision += 1
-                return
+                if let epoch = event.keyEpoch,
+                   let committedEpoch = boundaryWaitCommitEpoch,
+                   epoch > committedEpoch {
+                    // 高于旧 commit 代数的事件来自新物理键：旧组合已收尾，
+                    // 恢复同步，本事件按正常路径处理。
+                    awaitingCompositionBoundary = false
+                    boundaryCheckArmed = false
+                    boundaryWaitCommitEpoch = nil
+                } else {
+                    revision += 1
+                    return
+                }
             }
         }
 
-        if suppressRime {
-            if event.kind == .commit {
-                suppressRime = false
-                session.discardCurrent()
-                hint.setParagraphActive(false)
-            } else if event.kind == .update || event.kind == .hello {
-                if event.code.isEmpty {
-                    suppressRime = false
-                    session.discardCurrent()
-                    hint.setParagraphActive(false)
-                }
-            }
-            revision += 1
-            return
+        // 走到这里的事件没有被判定为旧组合（可由已观察输入解释或是原子事件）：
+        // 同步已与真实输入对齐，解除武装，后续事件不再做边界检查。
+        // option（中英开关等）不携带组合状态，不能证明同步已对齐，不解除武装；
+        // 否则唤醒后先按 caps lock 会让遗留旧组合绕过边界检查直接显示。
+        if boundaryCheckArmed, event.kind != .option {
+            boundaryCheckArmed = false
         }
 
         if event.kind == .hello, awaitingPostCommitClear {
             // 新插件代际意味着旧组合已被引擎丢弃：清空闸门并归档已确认内容。
             awaitingPostCommitClear = false
             postCommitGateOpenedAt = nil
+            partialCommitAwaitingRest = false
+            commitEpoch = nil
             archiveCurrentAfterCommitGate()
         }
 
         if awaitingPostCommitClear {
-            if event.kind == .update, !event.code.isEmpty {
-                // commit_notifier 之后 librime 立即 Clear() 并发出空 update（已按
-                // librime 源码核实）。IPC 读取器保证按序交付，因此 commit 之后的
-                // 非空 update 只有三种可能：commit 后新敲按键的回显、auto-select
-                // 剩余编码（set_input(rest)）、或新组合的候选更新——全部立即恢复
-                // 显示。只有「无物理输入、无已选前缀、编码又不匹配预期剩余」的
-                // 事件按陈旧回声在窗口内抑制；窗口到期即恢复，不永久丢弃。
-                //
-                // 预期剩余推导（Speller::AutoSelectPreviousMatch，_auto_commit 路径）：
-                // commit code 是旧组合全码、lastFullCompositionCode 是含新键的全码，
-                // 两者之差即真实 rest。注意 FindEarlierMatch 路径的成功试探会以
-                // kGuess 形态覆盖 lastFullCompositionCode（试探码 == commit code），
-                // 该路径推导恒为空——剩余编码退回按键判据或窗口到期恢复，属已知限制。
-                let looksLikeNewComposition =
-                    keysTypedAfterCommit > 0
-                    || !event.selectedText.isEmpty
-                    || (!expectedRestAfterCommit.isEmpty
-                        && normalizeCode(event.code) == expectedRestAfterCommit)
-                if looksLikeNewComposition {
-                    awaitingPostCommitClear = false
-                    postCommitGateOpenedAt = nil
-                    archiveCurrentAfterCommitGate()
+            if isCompositionSnapshot(event.kind) {
+                if event.code.isEmpty {
+                    // Clear（或取消）到达。部分上屏时剩余编码可能还在同一物理键
+                    // 事件内合成（librime Speller：Commit → Clear → set_input(rest)），
+                    // 闸门保持开启等它到达；新物理键的清空（epoch 递增）说明用户
+                    // 取消了剩余编码，收尾归档。旧版插件无 epoch，无法证明同键，
+                    // 保守收尾。
+                    if partialCommitAwaitingRest {
+                        let isNewPhysicalKey: Bool
+                        if let epoch = event.keyEpoch, let commitEpoch {
+                            isNewPhysicalKey = epoch > commitEpoch
+                        } else {
+                            // 无按键代数（旧版插件）证明不了取消：与「缺 Clear」语义
+                            // 一致地继续等待剩余编码，由预期剩余匹配、新组合事件或
+                            // 闸门超时兜底收尾。
+                            isNewPhysicalKey = false
+                        }
+                        if isNewPhysicalKey {
+                            closePostCommitGate()
+                            archiveCurrentAfterCommitGate()
+                            revision += 1
+                            return
+                        }
+                        revision += 1
+                        return
+                    }
+                    // 完整上屏的 Clear：解除闸门，空 update 在下方照常归档整段。
+                    closePostCommitGate()
                 } else {
-                    revision += 1
-                    return
+                    // commit 之后的非空组合事件：部分上屏时同一物理键合成的剩余
+                    // 编码（epoch 相同）或与预期剩余一致的编码与已上屏前缀同段续写；
+                    // 其余按新组合处理（先归档旧段），无证据的按陈旧回声在窗口内
+                    // 抑制，窗口到期即恢复，不永久丢弃。
+                    let normalized = normalizeCode(event.code)
+                    let matchesExpectedRest =
+                        !expectedRestAfterCommit.isEmpty && normalized == expectedRestAfterCommit
+                    let sameKeyEvent = event.keyEpoch != nil && event.keyEpoch == commitEpoch
+                    if partialCommitAwaitingRest {
+                        if sameKeyEvent || matchesExpectedRest {
+                            // 剩余编码到达：与已上屏前缀同段续写，不归档。它同时是新的
+                            // 组合起点——之后的 commit 只携带这段剩余编码——完整组合
+                            // 记忆随之改写成它，否则剩余编码的上屏会再被判成一次
+                            // 部分上屏（select 快照先到时不经过下方对它的刷新）。
+                            closePostCommitGate()
+                            lastFullCompositionCode = normalized
+                        } else {
+                            // 剩余编码丢失（如 FindEarlierMatch 路径）：先归档旧段。
+                            closePostCommitGate()
+                            archiveCurrentAfterCommitGate()
+                        }
+                    } else {
+                        let looksLikeNewComposition =
+                            keysTypedAfterCommit > 0
+                            || !event.selectedText.isEmpty
+                            || matchesExpectedRest
+                        if looksLikeNewComposition {
+                            closePostCommitGate()
+                            archiveCurrentAfterCommitGate()
+                        } else {
+                            revision += 1
+                            return
+                        }
+                    }
                 }
-            } else if event.kind == .update {
-                awaitingPostCommitClear = false
-                postCommitGateOpenedAt = nil
             }
         }
 
@@ -520,7 +630,7 @@ public struct InputFusion: Sendable {
                 boundaryCheckArmed = false
             }
             revision += 1
-        case .update:
+        case .update, .select:
             applyRimeUpdate(event)
             if !event.code.isEmpty, event.selectedText.isEmpty, event.consumedCodeLength == 0 {
                 lastFullCompositionCode = normalizeCode(event.code)
@@ -532,6 +642,30 @@ public struct InputFusion: Sendable {
             applyRimeCommit(event)
             revision += 1
         }
+    }
+
+    /// 组合状态快照事件（update / select 快照）在融合层的处理方式一致。
+    private func isCompositionSnapshot(_ kind: RimeWireEventKind) -> Bool {
+        kind == .update || kind == .select
+    }
+
+    /// 编码能否由已观察物理输入完全解释。纯标点等无字母编码是原子事件；
+    /// 字母编码只有在已观察字母数覆盖其长度时才认定为新输入的回显——
+    /// 用户只按一个新物理键不能证明完整旧组合都是新输入。
+    private func codeIsExplainableByObservedInput(_ code: String) -> Bool {
+        let normalized = normalizeCode(code)
+        guard !normalized.isEmpty else { return true }
+        return lettersObservedSinceArm > 0 && normalized.count <= lettersObservedSinceArm
+    }
+
+    /// 关闭 commit 生命周期闸门并清理其全部派生状态。
+    private mutating func closePostCommitGate() {
+        awaitingPostCommitClear = false
+        postCommitGateOpenedAt = nil
+        partialCommitAwaitingRest = false
+        commitEpoch = nil
+        expectedRestAfterCommit = ""
+        keysTypedAfterCommit = 0
     }
 
     private mutating func applyRimeUpdate(_ event: RimeWireEvent) {
@@ -553,9 +687,13 @@ public struct InputFusion: Sendable {
         let consumed = min(max(0, event.consumedCodeLength), code.count)
         let selectedKeys = String(code.prefix(consumed))
         let remaining = String(code.dropFirst(consumed))
+        // librime：组合段无候选时 ConfirmCurrentSelection 走「确认原始输入」，
+        // 快照 selectedText 为空但消耗长度非空。被确认的前缀将原样上屏，
+        // 以按键原文呈现为文字块，不能让它既无文字又无编码地从面板消失。
+        let selectedText = event.selectedText.isEmpty ? selectedKeys : event.selectedText
         session.applyRimeComposition(
-            selectedKeys: event.selectedText.isEmpty ? "" : selectedKeys,
-            selectedText: event.selectedText,
+            selectedKeys: selectedKeys,
+            selectedText: selectedText,
             remainingCode: remaining
         )
         hint.syncPendingKeyCount(remaining.count)
@@ -583,35 +721,39 @@ public struct InputFusion: Sendable {
         if awaitingPostCommitClear {
             // 上一组合的清空 update 丢失了；commit 的到来本身就证明组合已经重启，
             // 先归档旧段再处理，避免把新组合无限并入同一张卡片。
-            awaitingPostCommitClear = false
-            postCommitGateOpenedAt = nil
+            closePostCommitGate()
             archiveCurrentAfterCommitGate()
         }
 
         if event.text.isEmpty && event.code.isEmpty {
             session.setPendingKeys("")
-            hint.setParagraphActive(session.currentHasContent)
+            hint.setParagraphActive(hasUncommittedComposition)
             return
         }
 
-        // librime 核实过的语义：Context::Commit() 先触发 commit_notifier 再 Clear()。
-        // 因此 commit 事件携带的 code 是本次上屏全部文字对应的原始编码（含此前已选
-        // 前缀的按键），text 是全部上屏文字；组合中未上屏的剩余部分绝不会滞留在
-        // commit 事件里——若存在，会以紧随其后的 update 事件报告。
+        // librime 核实过的语义：Context::Commit() 先触发 commit_notifier 再 Clear()，
+        // commit 事件携带此刻的 context.input 与本次上屏的全部文字。同一组合内已选而
+        // 未上屏的前缀（select 快照的临时块）包含在其中，由 commitRime 整体替换；
+        // 已经上屏过的文字不会再出现在之后的 commit 里。组合中未上屏的剩余部分也
+        // 不会滞留在 commit 事件里——若存在，会以紧随其后的 update 事件报告。
         let code = normalizeCode(event.code)
         // auto-select 部分上屏（Speller::AutoSelectPreviousMatch / FindEarlierMatch 的
-        // _auto_commit 路径：set_input(converted) → Commit() → set_input(rest)）会在
-        // commit 之后把剩余编码重新写回组合。若其空 Clear update 丢失，紧随的剩余
-        // 编码 update 可据此立即识别为新组合，而不是被闸门压到下一次 commit。
+        // _auto_commit 路径：set_input(converted) → Commit() → Clear() → set_input(rest)）
+        // 会在 commit 之后把剩余编码重新写回组合。commit 的编码是已观察完整组合编码的
+        // 严格前缀时即为部分上屏：剩余编码到达后与已上屏前缀同段续写，不拆卡片。
+        // 注意 FindEarlierMatch 路径的成功试探会以 kGuess 形态覆盖
+        // lastFullCompositionCode（试探码 == commit code），该路径推导恒为空——
+        // 剩余编码按完整上屏处理（Clear 归档），属已知限制。
         if !code.isEmpty, lastFullCompositionCode.hasPrefix(code) {
             expectedRestAfterCommit = String(lastFullCompositionCode.dropFirst(code.count))
         } else {
             expectedRestAfterCommit = ""
         }
         session.commitRime(text: event.text, code: code)
-        suppressRime = false
         awaitingPostCommitClear = true
         postCommitGateOpenedAt = max(now, event.receivedAt)
+        partialCommitAwaitingRest = !expectedRestAfterCommit.isEmpty
+        commitEpoch = event.keyEpoch
         keysTypedAfterCommit = 0
 
         if code.isEmpty {
@@ -619,9 +761,16 @@ public struct InputFusion: Sendable {
             session.endParagraph()
             hint.setParagraphActive(false)
         } else {
-            // 等待 commit 后的空 update 到达，由 applyRimeUpdate 统一归档整段。
-            hint.setParagraphActive(session.currentHasContent)
+            // 等待 commit 后的空 update 到达；部分上屏则继续等同一段内的剩余编码。
+            hint.setParagraphActive(hasUncommittedComposition)
         }
+    }
+
+    /// 提示引擎的「段落活动」只看是否存在未提交的组合：剩余编码非空，
+    /// 或当前段还挂着临时显示的候选（provisional 块）。已锁定上屏的
+    /// 文字不算活动组合。
+    private var hasUncommittedComposition: Bool {
+        !session.pendingKeys.isEmpty || session.current.pieces.contains(where: \.isProvisional)
     }
 
     // MARK: - Liveness
@@ -643,28 +792,27 @@ public struct InputFusion: Sendable {
         lastRimeEventAt = nil
         keysAwaitingRimeEcho = 0
         firstAwaitingEchoAt = nil
-        awaitingPostCommitClear = false
-        postCommitGateOpenedAt = nil
-        expectedRestAfterCommit = ""
-        keysTypedAfterCommit = 0
+        closePostCommitGate()
         awaitingCompositionBoundary = false
+        boundaryWaitCommitEpoch = nil
+        // 失活前的完整组合记忆属于已丢失的旧会话：重连后的上屏若与它前缀匹配，
+        // 会被误判成部分上屏（预期剩余编码永远等不到）。
+        lastFullCompositionCode = ""
         // 失活后的重连属于「短暂重连」：首条有效 update 可立即显示，
         // 不回到无条件吞首条事件的旧行为。
         boundaryCheckArmed = false
-        sawPhysicalInputSinceSessionStart = false
-        suppressRime = false
-        hint.setParagraphActive(session.currentHasContent)
+        hint.setParagraphActive(hasUncommittedComposition)
         revision += 1
     }
 
     /// 恢复策略：commit 后的空 Clear update 正常在毫秒级到达；超过窗口仍未到达
     /// 即判定该 update 已丢失（例如心跳过期恰好落在两次追加之间）。此时归档
     /// 已确认内容并恢复即时显示。后续 Rime 事件照常处理，只是不再被闸门压住。
+    /// 部分上屏等待剩余编码同样以此窗口兜底：剩余编码丢失时归档已确认内容。
     private mutating func expirePostCommitGateIfOverdue() {
         guard awaitingPostCommitClear, let openedAt = postCommitGateOpenedAt else { return }
         guard now - openedAt > Self.postCommitGateTimeout else { return }
-        awaitingPostCommitClear = false
-        postCommitGateOpenedAt = nil
+        closePostCommitGate()
         archiveCurrentAfterCommitGate()
         revision += 1
     }
@@ -682,33 +830,43 @@ public struct InputFusion: Sendable {
         hint.setParagraphActive(false)
         highlights.clear()
 
-        if nowBlacklisted && !wasBlacklisted {
-            suppressRime = true
-            awaitingPostCommitClear = false
-            postCommitGateOpenedAt = nil
-            expectedRestAfterCommit = ""
-            keysTypedAfterCommit = 0
-            awaitingCompositionBoundary = false
-            // 进入黑名单期间 IPC 停止、事件被插件跳过：退出后按新代际做边界检查。
-            boundaryCheckArmed = true
-            sawPhysicalInputSinceSessionStart = false
-            session.discardCurrent()
-        } else if wasBlacklisted && !nowBlacklisted {
-            suppressRime = false
-            awaitingPostCommitClear = false
-            session.discardCurrent()
-            hint.setParagraphActive(false)
-            // 退出黑名单时无条件重新武装边界检查：黑名单期间发生的暂停恢复或
-            // 失活判定会清掉进入时设置的武装位，这里与进入分支对称地恢复，
-            // 保证切回后首条无物理输入的旧组合 update 仍等待空组合边界。
-            boundaryCheckArmed = true
+        if nowBlacklisted != wasBlacklisted {
+            runBlacklistTransition(entered: nowBlacklisted)
         }
         revision += 1
     }
 
-    private mutating func handleInputSource(isSquirrel: Bool) {
+    /// 黑名单归属变化（前台切换或设置动态修改）共用的环境复位：
+    /// 进入时丢弃旧组合、清闸门与回显计数、按新代际武装边界检查；
+    /// 退出时无条件重新武装，保证切回后旧组合仍等待空组合边界。
+    private mutating func runBlacklistTransition(entered: Bool) {
+        if entered {
+            closePostCommitGate()
+            awaitingCompositionBoundary = false
+            boundaryWaitCommitEpoch = nil
+            // 黑名单期间键盘与 IPC 全部停止：黑名单前记录的完整组合编码属于
+            // 已丢失的会话，不得参与重连后的部分上屏推导。
+            lastFullCompositionCode = ""
+            // 进入黑名单期间 IPC 停止、事件被插件跳过：退出后按新代际做边界检查。
+            boundaryCheckArmed = true
+            lettersObservedSinceArm = 0
+            session.discardCurrent()
+        } else {
+            closePostCommitGate()
+            lastFullCompositionCode = ""
+            session.discardCurrent()
+            hint.setParagraphActive(false)
+            lettersObservedSinceArm = 0
+            // 退出黑名单时无条件重新武装边界检查：黑名单期间发生的暂停恢复或
+            // 失活判定会清掉进入时设置的武装位，这里与进入分支对称地恢复，
+            // 保证切回后无法解释的旧组合 update 仍等待空组合边界。
+            boundaryCheckArmed = true
+        }
+    }
+
+    private mutating func handleInputSource(_ kind: InputSourceKind) {
         let previousAscii = asciiMode
-        inputSourceIsSquirrel = isSquirrel
+        inputSourceKind = kind
         guard !rimeConnected else {
             revision += 1
             return
@@ -728,8 +886,6 @@ public struct InputFusion: Sendable {
 
     private mutating func handleMouseClick() {
         guard !paused, !blacklisted, !missingPermission else { return }
-        // 鼠标点击也是真实输入（如点选候选），其后到达的 update 不算旧组合回声。
-        sawPhysicalInputSinceSessionStart = true
         guard !rimeConnected else { return }
         if session.currentHasContent {
             session.endParagraph()
@@ -809,17 +965,14 @@ public struct InputFusion: Sendable {
     /// 断开 Rime 会话时清空全部会话级闸门，避免陈旧状态跨会话泄漏。
     private mutating func resetRimeSessionState(kind: SessionRestartKind) {
         rimeSessionActive = false
-        suppressRime = false
-        awaitingPostCommitClear = false
-        postCommitGateOpenedAt = nil
-        expectedRestAfterCommit = ""
-        keysTypedAfterCommit = 0
+        closePostCommitGate()
         awaitingCompositionBoundary = false
+        boundaryWaitCommitEpoch = nil
         keysAwaitingRimeEcho = 0
         firstAwaitingEchoAt = nil
         lastRimeEventAt = nil
         lastFullCompositionCode = ""
-        sawPhysicalInputSinceSessionStart = false
+        lettersObservedSinceArm = 0
         switch kind {
         case .environmentReset:
             boundaryCheckArmed = true

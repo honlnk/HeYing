@@ -9,7 +9,8 @@ struct PanelPresentationTests {
         currentParagraphID: Int? = nil,
         hintsVisible: Bool = false,
         nextRole: FlypyKeyRole? = .initial,
-        rimeConnected: Bool = true
+        rimeConnected: Bool = true,
+        inputSourceKind: InputSourceKind = .doublePinyin
     ) -> FusionSnapshot {
         FusionSnapshot(
             state: state,
@@ -21,6 +22,7 @@ struct PanelPresentationTests {
             rimeConnected: rimeConnected,
             rimePluginInstalled: rimeConnected,
             asciiMode: state == .english,
+            inputSourceKind: inputSourceKind,
             paused: state == .paused,
             missingPermission: state == .missingPermission,
             blacklisted: state == .blacklisted,
@@ -61,6 +63,35 @@ struct PanelPresentationTests {
             )
             #expect(presentation.statusTitle == title)
         }
+    }
+
+    @Test("全拼与英文输入源分别显示准确名称，鼠须管英文模式仍显示英文")
+    func inputSourceNames() {
+        let settings = AppSettings()
+        let fullPinyin = PanelPresentation(
+            snapshot: makeSnapshot(state: .english, rimeConnected: false, inputSourceKind: .fullPinyin),
+            settings: settings,
+            rimeStatus: .installedNotConnected
+        )
+        #expect(fullPinyin.statusTitle == "全拼输入")
+        #expect(fullPinyin.languageText == "全拼")
+        #expect(fullPinyin.statusSubtitle == "仅高亮按键，不做双拼还原")
+
+        let english = PanelPresentation(
+            snapshot: makeSnapshot(state: .english, rimeConnected: false, inputSourceKind: .english),
+            settings: settings,
+            rimeStatus: .installedNotConnected
+        )
+        #expect(english.statusTitle == "英文输入")
+        #expect(english.languageText == "英文")
+
+        let squirrelAscii = PanelPresentation(
+            snapshot: makeSnapshot(state: .english, rimeConnected: true, inputSourceKind: .doublePinyin),
+            settings: settings,
+            rimeStatus: .connected
+        )
+        #expect(squirrelAscii.statusTitle == "英文输入")
+        #expect(squirrelAscii.languageText == "英文")
     }
 
     @Test("英文状态下键位标注隐藏，普通中文下显示")

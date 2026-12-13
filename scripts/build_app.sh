@@ -30,8 +30,29 @@ printf 'APPL????' > "$CONTENTS/PkgInfo"
 # 清理可能影响签名校验的扩展属性。
 xattr -cr "$APP_DIR" 2>/dev/null || true
 
-echo "==> codesign (ad-hoc)"
-codesign --force --sign - --timestamp=none "$APP_DIR"
+echo "==> codesign"
+# 本地签名身份：优先使用自签名证书，重打包后 TCC 授权仍有效；
+# 找不到时退回 ad-hoc（cdhash 会变，重打包后需要重新授权输入监控）。
+SIGN_IDENTITY="${HEYING_CODESIGN_IDENTITY:-HeYing Local Code Signing}"
+SIGN_KEYCHAIN="${HEYING_CODESIGN_KEYCHAIN:-$HOME/Library/Keychains/heying-signing.keychain-db}"
+SIGN_PASSWORD_FILE="${HEYING_CODESIGN_PASSWORD_FILE:-$HOME/.config/heying/signing-keychain-password}"
+
+CODESIGN_ARGS=(--force --timestamp=none)
+if [[ -f "$SIGN_KEYCHAIN" && -f "$SIGN_PASSWORD_FILE" ]] && \
+   security find-identity -v -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | LC_ALL=C grep -Fq "$SIGN_IDENTITY"; then
+    if ! security list-keychains -d user | LC_ALL=C grep -Fq "$SIGN_KEYCHAIN"; then
+        PREVIOUS_CHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
+        # shellcheck disable=SC2086
+        security list-keychains -d user -s "$SIGN_KEYCHAIN" $PREVIOUS_CHAINS
+    fi
+    security unlock-keychain -p "$(cat "$SIGN_PASSWORD_FILE")" "$SIGN_KEYCHAIN" >/dev/null
+    CODESIGN_ARGS+=(--sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN")
+    echo "    身份: $SIGN_IDENTITY"
+else
+    CODESIGN_ARGS+=(--sign -)
+    echo "    身份: ad-hoc（未找到本地签名身份；重打包后需重新授权输入监控）"
+fi
+codesign "${CODESIGN_ARGS[@]}" "$APP_DIR"
 
 echo "==> 校验"
 codesign --verify --deep --strict "$APP_DIR"

@@ -4,6 +4,7 @@ import SwiftUI
 struct ParagraphCardsView: View {
     let cards: [PanelCardPresentation]
     let state: PanelState
+    let inputSourceKind: InputSourceKind
     let showsRimePlaceholder: Bool
     let theme: PanelTheme
 
@@ -44,13 +45,18 @@ struct ParagraphCardsView: View {
         .frame(height: 128 * theme.scale)
     }
 
+    private var placeholderTitle: String {
+        guard state == .english else { return "等待输入" }
+        return inputSourceKind == .fullPinyin ? "全拼输入中" : "英文输入中"
+    }
+
     private var placeholder: some View {
         HStack(spacing: 10 * theme.scale) {
             Image(systemName: state == .english ? "character.cursor.ibeam" : "text.cursor")
                 .font(.system(size: 16 * theme.scale, weight: .medium))
                 .foregroundStyle(theme.textTertiary)
             VStack(alignment: .leading, spacing: 3) {
-                Text(state == .english ? "英文输入中" : "等待输入")
+                Text(placeholderTitle)
                     .font(.system(size: 13 * theme.scale, weight: .semibold, design: .rounded))
                     .foregroundStyle(theme.textSecondary)
                 Text(state == .english ? "不做双拼还原，仅高亮按键" : "按键、拼音与上屏文字会在这里对齐显示")

@@ -153,7 +153,6 @@ public struct InputParagraph: Identifiable, Equatable, Sendable {
 
 public enum BackspaceOutcome: Equatable, Sendable {
     case removedKey
-    case uncommittedPiece
     case none
 }
 
@@ -195,20 +194,13 @@ public struct InputSession: Sendable {
         current.pendingKeys.append(lower)
     }
 
+    /// 退格只回退未上屏编码。已锁定进当前段的文字（rimeCommit / provisional /
+    /// punctuation）是真实进入目标应用的内容，无论是否连接 Rime 都不能臆造
+    /// 「撤销上屏」或把它恢复成编码——不存在撤销分支。
     @discardableResult
-    public mutating func backspace(rimeConnected: Bool) -> BackspaceOutcome {
-        if !current.pendingKeys.isEmpty {
-            current.pendingKeys.removeLast()
-            return .removedKey
-        }
-        guard !rimeConnected, let last = current.pieces.last else {
-            return .none
-        }
-        current.pieces.removeLast()
-        if !last.keys.isEmpty {
-            current.pendingKeys = last.keys + current.pendingKeys
-            return .uncommittedPiece
-        }
+    public mutating func backspace() -> BackspaceOutcome {
+        guard !current.pendingKeys.isEmpty else { return .none }
+        current.pendingKeys.removeLast()
         return .removedKey
     }
 
@@ -237,6 +229,12 @@ public struct InputSession: Sendable {
     public mutating func commitRime(text: String, code: String) {
         current.pieces.removeAll(where: \.isProvisional)
         let normalizedCode = InputSession.normalizeCode(code)
+        // 已上屏的文字块不因编码前缀相同而合并。librime 的 Context::Commit 只携带
+        // 此刻的 context.input：手动选字只触发 select_notifier，已选未上屏的前缀是上方的
+        // 临时块、由本次 commit 整体替换；唯一的分段上屏是 Speller auto_select——
+        // 提交前一段后把剩余编码 set_input 回写，之后的 commit 只含剩余编码。
+        // 两块编码相同（he + he）或后者以前者开头（he + heyk）都是主屏上真实存在的
+        // 两段文字，按前缀去重会把已经进入目标应用的字从副屏上抹掉。
         if !text.isEmpty || !normalizedCode.isEmpty {
             current.pieces.append(ParagraphPiece(
                 keys: normalizedCode,
