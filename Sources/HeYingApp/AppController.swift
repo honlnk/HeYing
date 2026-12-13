@@ -2,6 +2,43 @@ import AppKit
 import Combine
 import HeYingCore
 
+/// 采集生命周期依赖的可注入抽象。生产环境直接使用真实实现；
+/// 测试注入假实现以确定性验证「开始 / 停止采集」确实作用于系统资源。
+protocol KeyEventMonitoring: AnyObject {
+    var onKeyEvent: ((PhysicalKeyEvent) -> Void)? { get set }
+    var onMouseClick: (() -> Void)? { get set }
+    var isRunning: Bool { get }
+    @discardableResult func start() -> Bool
+    func stop()
+}
+extension KeyEventMonitor: KeyEventMonitoring {}
+
+protocol FrontmostAppMonitoring: AnyObject {
+    var onChange: ((String?) -> Void)? { get set }
+    func start()
+    func stop()
+    func refresh()
+}
+extension FrontmostAppMonitor: FrontmostAppMonitoring {}
+
+protocol InputSourceMonitoring: AnyObject {
+    var onChange: ((Bool) -> Void)? { get set }
+    func start()
+    func stop()
+    func refresh()
+}
+extension InputSourceMonitor: InputSourceMonitoring {}
+
+protocol PermissionMonitoring: AnyObject {
+    var isGranted: Bool { get }
+    var onGrantedChange: ((Bool) -> Void)? { get set }
+    func request()
+    func openSystemSettings()
+    func startPolling()
+    func stopPolling()
+}
+extension InputMonitoringPermission: PermissionMonitoring {}
+
 @MainActor
 final class AppController: ObservableObject {
     let settingsStore: SettingsStore
@@ -17,10 +54,10 @@ final class AppController: ObservableObject {
     private(set) var fusion: InputFusion
     let ipcService: IPCService
 
-    private let permission: InputMonitoringPermission
-    private let keyMonitor: KeyEventMonitor
-    private let frontmostMonitor: FrontmostAppMonitor
-    private let inputSourceMonitor: InputSourceMonitor
+    private let permission: any PermissionMonitoring
+    private let keyMonitor: any KeyEventMonitoring
+    private let frontmostMonitor: any FrontmostAppMonitoring
+    private let inputSourceMonitor: any InputSourceMonitoring
     private let hotkeyManager: HotkeyManager
     private let ipcQueue = DispatchQueue(label: "com.honlnk.heying.ipc.lifecycle")
     private let ownBundleID: String
@@ -34,12 +71,16 @@ final class AppController: ObservableObject {
     private var lastRegisteredHotkey: KeyCombo?
     private var hasRegisteredHotkey = false
     /// 当前是否允许采集。与 fusion 的 paused/blacklisted 同步，作为异步事件的同步闸门。
-    private var isCollecting = false
+    private(set) var isCollecting = false
 
     init(
         settingsStore: SettingsStore = SettingsStore(),
         ipcService: IPCService = IPCService(),
-        rimeManager: RimePluginManager = .production()
+        rimeManager: RimePluginManager = .production(),
+        permission: any PermissionMonitoring = InputMonitoringPermission(),
+        keyMonitor: any KeyEventMonitoring = KeyEventMonitor(),
+        frontmostMonitor: any FrontmostAppMonitoring = FrontmostAppMonitor(),
+        inputSourceMonitor: any InputSourceMonitoring = InputSourceMonitor()
     ) {
         let ownBundleID = Bundle.main.bundleIdentifier ?? "com.honlnk.heying"
         var configuration = FusionConfiguration(settings: settingsStore.settings)
@@ -48,7 +89,7 @@ final class AppController: ObservableObject {
             configuration: configuration,
             now: HeYingClock.now,
             inputSourceIsSquirrel: InputSourceMonitor.currentIsSquirrel(),
-            missingPermission: !InputMonitoringPermission.current
+            missingPermission: !permission.isGranted
         )
 
         self.settingsStore = settingsStore
@@ -57,11 +98,11 @@ final class AppController: ObservableObject {
         self.fusion = fusion
         self.snapshot = fusion.snapshot()
         self.rimeStatus = rimeManager.status(runtimeConnected: false)
-        self.permissionGranted = InputMonitoringPermission.current
-        self.permission = InputMonitoringPermission()
-        self.keyMonitor = KeyEventMonitor()
-        self.frontmostMonitor = FrontmostAppMonitor()
-        self.inputSourceMonitor = InputSourceMonitor()
+        self.permissionGranted = permission.isGranted
+        self.permission = permission
+        self.keyMonitor = keyMonitor
+        self.frontmostMonitor = frontmostMonitor
+        self.inputSourceMonitor = inputSourceMonitor
         self.hotkeyManager = HotkeyManager()
         self.ipcService = ipcService
     }
@@ -85,10 +126,10 @@ final class AppController: ObservableObject {
         _ = fusion.handle(.rimeAvailabilityChanged(installed: rimeManager.pluginInstalled))
         if permissionGranted {
             _ = fusion.handle(.permissionChanged(granted: true))
-            startMonitoring()
         } else {
             _ = fusion.handle(.permissionChanged(granted: false))
         }
+        syncCollectionLifecycle()
         publish(fusion.snapshot(), force: true)
     }
 
@@ -130,18 +171,16 @@ final class AppController: ObservableObject {
 
     func pauseMonitoring() {
         guard !fusion.paused else { return }
-        // 先同步关闸，再停止监听与 IPC，避免停止过程中排队的事件再进入状态机。
-        isCollecting = false
-        keyMonitor.stop()
-        stopIPC()
+        // 先更新状态机，再由生命周期收口统一真正停止监听与 IPC。
         publish(fusion.handle(.pause), force: true)
+        syncCollectionLifecycle()
     }
 
     func resumeMonitoring() {
         guard fusion.paused else { return }
         publish(fusion.handle(.resume), force: true)
         if permissionGranted {
-            startMonitoring()
+            syncCollectionLifecycle()
         } else {
             permission.request()
         }
@@ -223,18 +262,9 @@ final class AppController: ObservableObject {
         frontmostMonitor.onChange = { [weak self] bundleID in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let wasBlacklisted = self.fusion.blacklisted
                 let snapshot = self.fusion.handle(.frontmostAppChanged(bundleID))
                 self.publish(snapshot)
-                let nowBlacklisted = self.fusion.blacklisted
-                if nowBlacklisted && !wasBlacklisted {
-                    // 黑名单应用内必须真正停止采集：按键监听、内存盘与 Rime 事件全部断开。
-                    self.isCollecting = false
-                    self.keyMonitor.stop()
-                    self.stopIPC()
-                } else if wasBlacklisted && !nowBlacklisted {
-                    self.startMonitoring()
-                }
+                self.syncCollectionLifecycle()
             }
         }
         inputSourceMonitor.onChange = { [weak self] isSquirrel in
@@ -289,18 +319,35 @@ final class AppController: ObservableObject {
         if granted {
             _ = fusion.handle(.permissionChanged(granted: true))
             publish(fusion.snapshot(), force: true)
-            if !fusion.paused {
-                startMonitoring()
-            }
+            syncCollectionLifecycle()
         } else {
-            isCollecting = false
-            keyMonitor.stop()
-            stopIPC()
             publish(fusion.handle(.permissionChanged(granted: false)), force: true)
+            syncCollectionLifecycle()
         }
     }
 
     // MARK: - Monitoring lifecycle
+
+    /// 采集生命周期统一收口。权限、暂停、黑名单任一条件变化后都从这里走：
+    /// 满足全部条件才真正启动按键监听与 IPC，任一条件不满足立即真正停采，
+    /// 避免「设置入口只改 fusion 配置、前台切换入口才停监听」的状态不一致。
+    private func syncCollectionLifecycle() {
+        let shouldCollect = started && permissionGranted && !fusion.paused && !fusion.blacklisted
+        if shouldCollect {
+            guard !isCollecting else { return }
+            startMonitoring()
+        } else {
+            stopCollection()
+        }
+    }
+
+    /// 真正停止采集：同步关闸、停按键监听、停 IPC。
+    private func stopCollection() {
+        guard isCollecting else { return }
+        isCollecting = false
+        keyMonitor.stop()
+        stopIPC()
+    }
 
     private func startMonitoring() {
         guard permissionGranted, !fusion.paused, !fusion.blacklisted else { return }
@@ -374,12 +421,20 @@ final class AppController: ObservableObject {
             }
     }
 
-    private func applySettings(_ settings: AppSettings) {
+    /// 设置变化入口。Combine 订阅依赖 RunLoop，测试可直接调用本方法驱动。
+    func applySettings(_ settings: AppSettings) {
         var configuration = FusionConfiguration(settings: settings)
         configuration.blacklist.insert(ownBundleID)
         fusion.applyConfiguration(configuration)
         registerHotkey(settings.pauseHotkey)
+        // 黑名单在这里变化时同样必须立即真正停采 / 恢复，而不是只改显示状态。
+        syncCollectionLifecycle()
         publish(fusion.snapshot(), force: true)
+    }
+
+    /// 供测试等待 IPC 队列上的停止 / 重启动作落盘完成。
+    func waitForIPCQueueForTesting() {
+        ipcQueue.sync {}
     }
 
     private func registerHotkey(_ combo: KeyCombo?) {
@@ -407,13 +462,18 @@ final class AppController: ObservableObject {
         inputSourceMonitor.refresh()
         frontmostMonitor.refresh()
         publish(fusion.handle(.wake), force: true)
+        // 唤醒同样遵守采集生命周期收口：任一条件不满足都必须真正停采（含 IPC），
+        // 不能只关 isCollecting 闸门留下仍在运行的监听与内存盘。
         guard permissionGranted, !fusion.paused, !fusion.blacklisted else {
-            isCollecting = false
+            stopCollection()
             return
         }
+        // 条件满足：强制重建按键监听（系统可能在休眠中把 tap 停用），并重启 IPC
+        // 以校验 / 恢复内存盘挂载。
         keyMonitor.stop()
         if !keyMonitor.start() {
             isCollecting = false
+            stopIPC()
             tapError = "休眠唤醒后无法恢复键盘监听。"
             return
         }

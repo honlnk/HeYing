@@ -6,9 +6,13 @@ import Foundation
 /// 读取协议（增量游标 + 轮转文件）：
 /// - 读取方永不截断仍在追加的 `events.log`，只记录已消费字节偏移，并只消费完整的换行行；
 /// - 插件在文件超过 64KB 时把 `events.log` 原子改名为 `events.overflow.log`，再新建 `events.log`；
-/// - 读取方先排空 overflow（该文件不再有写入者，可整文件消费并删除），再按游标读取当前日志。
+/// - 读取方先排空 overflow（该文件不再有写入者，可整文件消费并删除），再按游标读取当前日志；
+/// - 若排空 overflow 之后或读取当前日志期间又出现 overflow（插件在该间隙轮转），
+///   本轮日志读取作废（游标不前进），事件暂存待下一轮按序交付，
+///   杜绝「先交付新日志、后补发旧 overflow」的乱序。
 ///
-/// 这样既不会出现“读取后截断、截断丢追加”的竞态，也不会把半行当成完整事件丢掉。
+/// 这样既不会出现“读取后截断、截断丢追加”的竞态，也不会把半行当成完整事件丢掉，
+/// 也不会在轮转竞争窗口内乱序交付。
 public final class IPCEventReader {
     public let fileURL: URL
 
@@ -38,8 +42,21 @@ public final class IPCEventReader {
         var offset: Int
     }
 
+    /// 一次日志读取的暂存结果：只有确认本轮没有与轮转竞争时，游标才允许前进。
+    private struct LogReadAttempt {
+        var events: [RimeWireEvent]
+        var nextCursor: Cursor?
+    }
+
     private var logCursor: Cursor?
     private var overflowCursor: Cursor?
+    /// 因轮转竞争暂不能交付的事件。overflow 一旦确认排空即按原顺序补发。
+    private var pendingEvents: [RimeWireEvent] = []
+
+    /// 测试钩子：在「排空 overflow 之后」注入动作，复现该间隙发生轮转的竞争窗口。
+    var afterOverflowReadProbe: (() -> Void)?
+    /// 测试钩子：在「读取当前日志之后」注入动作，复现读取期间发生轮转的竞争窗口。
+    var afterLogReadProbe: (() -> Void)?
 
     public init(fileURL: URL) {
         self.fileURL = fileURL
@@ -67,9 +84,12 @@ public final class IPCEventReader {
             guard running || fallbackTimer != nil || source != nil || directorySource != nil else { return }
             running = false
             handler = nil
+            afterOverflowReadProbe = nil
+            afterLogReadProbe = nil
             fallbackTimer?.cancel()
             fallbackTimer = nil
             teardownSources()
+            pendingEvents = []
         }
     }
 
@@ -84,6 +104,7 @@ public final class IPCEventReader {
         queue.sync {
             logCursor = nil
             overflowCursor = nil
+            pendingEvents = []
         }
     }
 
@@ -182,10 +203,38 @@ public final class IPCEventReader {
         directorySource = nil
     }
 
+    /// 单轮排空。返回本轮确认可以按序交付的事件（竞争窗口内可能为空，事件暂存待下轮）。
+    ///
+    /// 顺序保证：overflow（轮转产生）里的内容永远早于当前日志。若排空 overflow 之后、
+    /// 或读取当前日志期间 overflow 又出现（插件在该间隙轮转），本轮日志内容与新 overflow
+    /// 的新旧关系无法判定——此时不读日志（或读取作废、游标不前进），已读到的 overflow
+    /// 事件暂存，下一轮先排空 overflow 再继续读日志，保证不丢、不重、不乱序。
     private func drainLocked() -> [RimeWireEvent] {
-        var events = readOverflowLocked()
-        events.append(contentsOf: readLogLocked())
-        return events
+        let overflowEvents = readOverflowLocked()
+        afterOverflowReadProbe?()
+        var logAttempt: LogReadAttempt?
+        if !overflowFileExists() {
+            logAttempt = readLogAttemptLocked()
+        }
+        afterLogReadProbe?()
+
+        if overflowFileExists() {
+            // overflow 未排空（读取间隙新轮转，或上一轮 unlink 失败）：
+            // 日志读取作废，本轮不交付，避免把新日志内容发到旧数据前面。
+            pendingEvents.append(contentsOf: overflowEvents)
+            return []
+        }
+
+        if let logAttempt {
+            logCursor = logAttempt.nextCursor ?? logCursor
+        }
+        pendingEvents.append(contentsOf: overflowEvents)
+        guard !pendingEvents.isEmpty else {
+            return logAttempt?.events ?? []
+        }
+        let delivered = pendingEvents + (logAttempt?.events ?? [])
+        pendingEvents = []
+        return delivered
     }
 
     /// overflow 由 `rename(2)` 原子产生，且不再有任何写入者：
@@ -233,25 +282,23 @@ public final class IPCEventReader {
         return events
     }
 
-    private func readLogLocked() -> [RimeWireEvent] {
+    /// 读取当前日志但**不提交**游标；由调用方在确认无轮转竞争后再前进。
+    private func readLogAttemptLocked() -> LogReadAttempt {
         let fd = open(fileURL.path, O_RDONLY | O_NONBLOCK)
         guard fd >= 0 else {
-            logCursor = nil
-            return []
+            return LogReadAttempt(events: [], nextCursor: nil)
         }
         defer { close(fd) }
 
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            logCursor = nil
-            return []
+            return LogReadAttempt(events: [], nextCursor: nil)
         }
         let identity = FileIdentity(info)
         let size = Int(info.st_size)
 
         guard size > 0 else {
-            logCursor = Cursor(identity: identity, offset: 0)
-            return []
+            return LogReadAttempt(events: [], nextCursor: Cursor(identity: identity, offset: 0))
         }
 
         var start = 0
@@ -259,20 +306,27 @@ public final class IPCEventReader {
             start = cursor.offset
         }
         guard start < size else {
-            logCursor = Cursor(identity: identity, offset: start)
-            return []
+            return LogReadAttempt(events: [], nextCursor: Cursor(identity: identity, offset: start))
         }
 
         let data = readData(fd: fd, offset: start, count: size - start)
-        guard !data.isEmpty else { return [] }
+        guard !data.isEmpty else {
+            return LogReadAttempt(events: [], nextCursor: nil)
+        }
 
         let decoded = decodeCompleteLines(data)
         guard decoded.consumed > 0 else {
             // 只有半行：游标保持不动，等下一次追加补全。
-            return []
+            return LogReadAttempt(events: [], nextCursor: nil)
         }
-        logCursor = Cursor(identity: identity, offset: start + decoded.consumed)
-        return decoded.events
+        return LogReadAttempt(
+            events: decoded.events,
+            nextCursor: Cursor(identity: identity, offset: start + decoded.consumed)
+        )
+    }
+
+    private func overflowFileExists() -> Bool {
+        FileManager.default.fileExists(atPath: overflowFileURL.path)
     }
 
     /// 只解析到最后一个换行符为止；半行留给下一次读取。

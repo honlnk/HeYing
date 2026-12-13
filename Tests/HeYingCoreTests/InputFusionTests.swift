@@ -165,36 +165,29 @@ struct InputFusionTests {
         #expect(closed.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
     }
 
-    @Test("部分上屏：提交前缀与剩余编码留在同一段，最终合并归档")
-    func incrementalCommitsStayInSameParagraph() {
+    @Test("连续两次独立上屏：Rime Clear 后各成一段，不丢字不重字")
+    func consecutiveIndependentCommitsFormSeparateParagraphs() {
         var fusion = makeFusion()
         primeRime(&fusion)
-        type("heyk", into: &fusion)
-        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 11)))
-        let paragraphID = fusion.session.current.id
+        _ = fusion.handle(.rime(update("he", at: 10)))
 
-        // 只提交“鹤”，剩余 yk 仍留在 Rime 组合中。
-        let partial = fusion.handle(.rime(commit("鹤", code: "heyk", at: 12)))
-        #expect(partial.paragraphs.count == 1)
-        #expect(partial.currentParagraphID == paragraphID)
-        var columns = partial.paragraphs[0].columns()
-        #expect(columns.map(\.text) == ["鹤", ""])
-        #expect(columns.map(\.pinyin) == ["he", "ying"])
-        #expect(partial.paragraphs[0].pendingKeys == "yk")
+        // 真实 librime：命中更短候选后 auto_commit 路径先清空组合再 set_input(剩余)。
+        // 于是 commit(鹤) 与 commit(影) 是两次独立上屏，中间有清空 update。
+        _ = fusion.handle(.rime(commit("鹤", code: "he", at: 11)))
+        _ = fusion.handle(.rime(update("", at: 11.05)))
+        let mid = fusion.handle(.rime(update("yk", at: 11.1)))
+        #expect(mid.currentParagraphID != nil)
+        #expect(mid.paragraphs.count == 2)
+        #expect(mid.paragraphs[0].pieces.first?.text == "鹤")
+        #expect(mid.paragraphs[1].pendingKeys == "yk")
 
-        _ = fusion.handle(.rime(update("yk", at: 12.5)))
-        let second = fusion.handle(.rime(commit("影", code: "yk", at: 13)))
-        #expect(second.currentParagraphID == paragraphID)
-        #expect(second.paragraphs.count == 1)
-        columns = second.paragraphs[0].columns()
-        #expect(columns.map(\.text) == ["鹤", "影"])
-        #expect(columns.map(\.pinyin) == ["he", "ying"])
-
-        // Rime 清空组合：整段一次性归档，不会拆成两张卡片。
-        let closed = fusion.handle(.rime(update("", at: 13.1)))
+        _ = fusion.handle(.rime(commit("影", code: "yk", at: 12)))
+        let closed = fusion.handle(.rime(update("", at: 12.05)))
         #expect(closed.currentParagraphID == nil)
-        #expect(closed.paragraphs.count == 1)
-        #expect(closed.paragraphs[0].pieces.count == 2)
+        #expect(closed.paragraphs.count == 2)
+        #expect(closed.paragraphs.map { $0.columns().map(\.text) } == [["鹤"], ["影"]])
+        #expect(closed.paragraphs[0].columns().map(\.pinyin) == ["he"])
+        #expect(closed.paragraphs[1].columns().map(\.pinyin) == ["ying"])
     }
 
     @Test("完整上屏后新组合进入新的卡片")
@@ -210,20 +203,160 @@ struct InputFusionTests {
         #expect(next.paragraphs.last?.pendingKeys == "ni")
     }
 
-    @Test("启动时 Rime 已在输入中途：跳过残缺段落")
-    func startupHalfCompositionSkipped() {
+    @Test("冷启动遇到进行中的旧组合：等待空组合边界，不显示残缺内容")
+    func coldStartMidCompositionWaitsForBoundary() {
         var fusion = makeFusion()
-        let suppressed = fusion.handle(.rime(update("heyk", at: 10)))
-        #expect(suppressed.paragraphs.isEmpty)
-        #expect(fusion.suppressRime)
+        // 启动前 Rime 已在中途（hey 已选鹤，yk 仍在组合）：首条 update 无物理输入对应，
+        // 属于旧组合，按需求文档等待边界，不同步显示。
+        let first = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 10)))
+        #expect(first.paragraphs.isEmpty)
+        #expect(fusion.session.pendingKeys == "")
+        #expect(!fusion.suppressRime)
 
-        _ = fusion.handle(.rime(update("", at: 10.1)))
-        _ = fusion.handle(.rime(update("hc", at: 11)))
+        // 旧组合的后续事件同样不同步。
+        _ = fusion.handle(.rime(update("heyk", at: 10.5)))
+        #expect(fusion.session.pendingKeys == "")
+
+        // 旧组合收尾（commit）不同步显示；其 Clear 即空组合边界。
+        let committed = fusion.handle(.rime(commit("鹤影", code: "heyk", at: 11)))
+        #expect(committed.paragraphs.isEmpty)
+        #expect(fusion.session.pendingKeys == "")
+
+        // 边界之后的新一段正常同步。
+        let next = fusion.handle(.rime(update("ni", at: 12)))
+        #expect(next.paragraphs.count == 1)
+        #expect(next.paragraphs[0].pendingKeys == "ni")
+    }
+
+    @Test("冷启动后用户立即打字：首段组合正常显示，不被当旧组合吞掉")
+    func coldStartFreshTypingDisplaysImmediately() {
+        var fusion = makeFusion()
+        press(&fusion, letter("h"), at: 10)
+        let echo = fusion.handle(.rime(update("h", at: 10.1)))
+        #expect(echo.paragraphs.count == 1)
+        #expect(fusion.session.pendingKeys == "h")
+        #expect(fusion.state == .normal)
+    }
+
+    @Test("冷启动单键旧组合同样等待边界：不用键数判断半截")
+    func coldStartSingleKeyOldCompositionSuppressed() {
+        var fusion = makeFusion()
+        let first = fusion.handle(.rime(update("h", at: 10)))
+        #expect(first.paragraphs.isEmpty)
+        #expect(fusion.session.pendingKeys == "")
+
+        // 边界（空 update）到达后恢复同步。
+        _ = fusion.handle(.rime(update("", at: 10.5)))
+        let next = fusion.handle(.rime(update("hc", at: 11)))
+        #expect(next.paragraphs.count == 1)
+        #expect(fusion.session.pendingKeys == "hc")
+    }
+
+    @Test("边界等待期间物理按键只保留高亮，不显示残缺乐观编码")
+    func boundaryWaitSuppressesLocalOptimisticCode() {
+        var fusion = makeFusion()
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 10)))
+        #expect(fusion.session.pendingKeys == "")
+
+        press(&fusion, letter("h"), at: 10.6)
+        #expect(fusion.session.pendingKeys == "")
+        #expect(fusion.highlights.intensity(for: "h", at: 10.65, fadeDuration: 0.5) > 0)
+
+        // 边界到达后打字恢复正常乐观编码。
+        _ = fusion.handle(.rime(update("", at: 11)))
+        press(&fusion, letter("h"), at: 11.1)
+        #expect(fusion.session.pendingKeys == "h")
+    }
+
+    @Test("暂停恢复后首条 update 直接显示，不再等待下一个事件")
+    func firstUpdateAfterResumeDisplaysImmediately() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.pause)
+        _ = fusion.handle(.resume)
+        #expect(!fusion.rimeConnected)
+
+        let first = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 30)))
+        #expect(first.paragraphs.count == 1)
+        #expect(fusion.session.pendingKeys == "yk")
+        #expect(fusion.session.current.pieces.first?.text == "鹤")
+    }
+
+    @Test("commit 后空 update 丢失：下一组合先归档旧段再开新卡，不无限并入")
+    func missingClearUpdateArchivesBeforeNextComposition() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("heyk", at: 10)))
+        _ = fusion.handle(.rime(commit("鹤影", code: "heyk", at: 11)))
+
+        // 清空 update 丢失：随后的非空编码 update 只能是陈旧回声或新组合，
+        // 在拿到确凿证据（下一次 commit / hello / 空 update）前按生命周期闸门暂不并入。
+        _ = fusion.handle(.rime(update("ni", at: 12)))
+        #expect(fusion.session.pendingKeys == "")
+        _ = fusion.handle(.rime(update("nik", at: 12.1)))
+        #expect(fusion.session.pendingKeys == "")
+
+        // commit 的到来证明上一组合早已结束：先归档鹤影，再落新卡片。
+        let committed = fusion.handle(.rime(commit("呢", code: "nik", at: 13)))
+        #expect(committed.paragraphs.count == 2)
+        #expect(committed.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
+        #expect(committed.paragraphs[1].pieces.first?.text == "呢")
+
+        let closed = fusion.handle(.rime(update("", at: 13.1)))
+        #expect(closed.currentParagraphID == nil)
+        #expect(closed.paragraphs.count == 2)
+    }
+
+    @Test("多字词候选临时显示在融合层三栏对齐：按键 / 拼音 / 上屏逐列对应")
+    func multiCharProvisionalAlignmentAtFusionLayer() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        let snapshot = fusion.handle(.rime(update("heyk", selected: "鹤影", consumed: 4, at: 10)))
+        let columns = snapshot.paragraphs[0].columns()
+        #expect(columns.count == 2)
+        #expect(columns[0].keys == "he")
+        #expect(columns[0].pinyin == "he")
+        #expect(columns[0].text == "鹤")
+        #expect(columns[1].keys == "yk")
+        #expect(columns[1].pinyin == "ying")
+        #expect(columns[1].text == "影")
+    }
+
+    @Test("多字词候选：临时显示被 commit 覆盖，不重复不丢失")
+    func multiCharCandidateCommitSubsumesProvisional() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤影", consumed: 4, at: 10)))
+        #expect(fusion.session.current.pieces.first?.text == "鹤影")
+        #expect(fusion.session.pendingKeys == "")
+
+        let committed = fusion.handle(.rime(commit("鹤影", code: "heyk", at: 11)))
+        #expect(committed.paragraphs.count == 1)
+        #expect(committed.paragraphs[0].pieces.count == 1)
+        #expect(committed.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
+        #expect(committed.paragraphs[0].columns().map(\.pinyin) == ["he", "ying"])
+
+        let closed = fusion.handle(.rime(update("", at: 11.1)))
+        #expect(closed.paragraphs.count == 1)
+        #expect(closed.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
+    }
+
+    @Test("commit 后 0.3 秒内重新输入相同编码：真实序列下不被误杀")
+    func fastRetypeWithRealClearSequenceSurvives() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("hc", at: 2)))
+        _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
+        // 真实 Rime 在 commit_notifier 之后立即 Clear()，空 update 必然先到。
+        _ = fusion.handle(.rime(update("", at: 3.02)))
+        let closed = fusion.handle(.rime(update("hc", at: 3.1)))
+        // 空 update 已把「好」归档；重新输入的 hc 进入新的当前卡片。
+        #expect(closed.paragraphs.count == 2)
+        #expect(closed.paragraphs[0].columns().map(\.text) == ["好"])
         #expect(fusion.session.pendingKeys == "hc")
 
-        let committed = fusion.handle(.rime(commit("好", code: "hc", at: 12)))
-        #expect(committed.paragraphs.count == 1)
-        #expect(committed.paragraphs[0].pieces.first?.text == "好")
+        let committed = fusion.handle(.rime(commit("好", code: "hc", at: 4)))
+        #expect(committed.paragraphs.count == 2)
     }
 
     @Test("长按退格连续回退，重复字母不重复入队")
@@ -252,28 +385,148 @@ struct InputFusionTests {
         #expect(snapshot.hintsVisible)
     }
 
-    @Test("Rime 长时间无事件后判定失活，新事件恢复连接")
-    func rimeLivenessTimeout() {
+    @Test("纯空闲保持待命：不因固定时间无事件显示断开")
+    func pureIdleKeepsStandbyConnection() {
         var fusion = makeFusion()
         primeRime(&fusion)
         #expect(fusion.rimeConnected)
 
-        _ = fusion.handle(.tick(now: 1 + InputFusion.rimeLivenessTimeout + 0.1))
-        #expect(!fusion.rimeConnected)
-        #expect(fusion.state == .rimeDisconnected)
+        // 静默一小时且期间没有任何应产生回显的按键：维持连接判定。
+        _ = fusion.handle(.tick(now: 3600))
+        #expect(fusion.rimeConnected)
+        #expect(fusion.state == .normal)
 
-        _ = fusion.handle(.rime(update("hc", at: 100)))
+        _ = fusion.handle(.rime(update("hc", at: 3601)))
         #expect(fusion.rimeConnected)
         #expect(fusion.state == .normal)
     }
 
-    @Test("刚连接时单键更新不被误判为半截输入")
-    func singleKeyConnectionNotSuppressed() {
+    @Test("空闲后空组合退格不产生回显预期，不假断开")
+    func emptyCompositionBackspaceDoesNotDeactivate() {
         var fusion = makeFusion()
-        _ = fusion.handle(.rime(update("h", at: 10)))
-        #expect(!fusion.suppressRime)
-        #expect(fusion.session.pendingKeys == "h")
+        primeRime(&fusion)
+        _ = fusion.handle(.tick(now: 65))
+        #expect(fusion.rimeConnected)
+
+        // 空闲 60 秒后在空组合上连按两次退格：Rime 本来就不会回显，不得判失活。
+        press(&fusion, .backspace, at: 65.1)
+        press(&fusion, .backspace, at: 65.2)
+        _ = fusion.handle(.tick(now: 68))
+        #expect(fusion.rimeConnected)
         #expect(fusion.state == .normal)
+    }
+
+    @Test("待命中敲入带回显的按键后短窗内不算失活，回声到达即复位")
+    func singleKeyAfterIdleDoesNotDeactivate() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        // 空闲 61 秒后敲一个字母：2 秒回显窗口内仍算连接。
+        press(&fusion, letter("h"), at: 61)
+        _ = fusion.handle(.tick(now: 61 + InputFusion.rimeEchoTimeout - 0.2))
+        #expect(fusion.rimeConnected)
+        #expect(fusion.state == .normal)
+
+        _ = fusion.handle(.rime(update("h", at: 61.9)))
+        _ = fusion.handle(.tick(now: 64))
+        #expect(fusion.rimeConnected)
+    }
+
+    @Test("真实无回显：从待回显按键起短促超时即判失活，退格空格恢复本地规则")
+    func typingBeyondTimeoutDeactivatesToLocalRules() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+
+        // 连接建立后连续敲键，Rime 不再回显任何事件。
+        type("heyk", into: &fusion, start: 70)
+        #expect(fusion.rimeConnected)
+        #expect(fusion.state == .normal)
+
+        // 从首个待回显按键起 2 秒无回声：判定插件失活，降级为本地规则。
+        _ = fusion.handle(.tick(now: 70 + InputFusion.rimeEchoTimeout + 0.1))
+        #expect(!fusion.rimeConnected)
+        #expect(fusion.state == .rimeDisconnected)
+        #expect(fusion.session.pendingKeys == "heyk")
+
+        // 失活后退格按本地规则删除未上屏编码。
+        press(&fusion, .backspace, at: 72.2)
+        #expect(fusion.session.pendingKeys == "hey")
+
+        // 空格在失活时结束当前段（连接时会交给 Rime 权威）。
+        let snapshot = press(&fusion, .space, at: 72.3)
+        #expect(fusion.session.current.isEmpty)
+        #expect(snapshot.paragraphs.count == 1)
+        #expect(snapshot.paragraphs[0].pendingKeys == "hey")
+    }
+
+    @Test("失活后 Esc、鼠标与输入源恢复本地行为，新事件重新连接并以权威对齐")
+    func deactivatedSessionRestoresLocalBehaviors() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        type("heyk", into: &fusion, start: 70)
+        _ = fusion.handle(.tick(now: 70 + InputFusion.rimeEchoTimeout + 0.1))
+        #expect(!fusion.rimeConnected)
+
+        // Esc 失活时直接取消本地段落。
+        press(&fusion, .escape, at: 72.5)
+        #expect(fusion.session.current.isEmpty)
+
+        type("hc", into: &fusion, start: 73)
+        // 鼠标点击在失活时结束当前段（连接时忽略）。
+        _ = fusion.handle(.mouseClicked)
+        #expect(fusion.session.current.isEmpty)
+        #expect(fusion.session.displayedParagraphs.count == 1)
+        #expect(fusion.session.archived.first?.pendingKeys == "hc")
+
+        type("yk", into: &fusion, start: 74)
+        // 切到非鼠须管输入源：恢复输入源判断，进入英文状态。
+        let english = fusion.handle(.inputSourceChanged(isSquirrel: false))
+        #expect(english.asciiMode)
+        #expect(english.state == .english)
+        #expect(fusion.session.current.isEmpty)
+
+        // 新的 Rime 事件重新连接：失活期间的本地乐观内容被权威编码整体覆盖。
+        _ = fusion.handle(.inputSourceChanged(isSquirrel: true))
+        _ = fusion.handle(.rime(update("ykk", at: 75)))
+        #expect(fusion.rimeConnected)
+        #expect(fusion.session.pendingKeys == "ykk")
+        // 方向键不再结束段落：重新连接后没有新增归档卡片。
+        press(&fusion, .left, at: 75.1)
+        #expect(fusion.session.pendingKeys == "ykk")
+        #expect(fusion.session.archived.count == 1)
+    }
+
+    @Test("唤醒、权限恢复与黑名单恢复后：无物理输入的旧组合等待边界，恢复后打字立即显示")
+    func environmentResetsArmBoundaryCheck() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("hc", at: 2)))
+        _ = fusion.handle(.wake)
+        // 唤醒复位会话：随后的非空 update 无物理输入对应，视为旧组合等待边界。
+        let first = fusion.handle(.rime(update("hc", at: 10)))
+        #expect(first.currentParagraphID == nil)
+        #expect(fusion.session.pendingKeys == "")
+
+        // 空组合边界到达后恢复同步。
+        _ = fusion.handle(.rime(update("", at: 10.5)))
+        let afterBoundary = fusion.handle(.rime(update("ni", at: 11)))
+        #expect(fusion.session.pendingKeys == "ni")
+        #expect(afterBoundary.currentParagraphID != nil)
+
+        // 权限恢复后同样等待边界；恢复后用户打字则立即显示。
+        _ = fusion.handle(.permissionChanged(granted: false))
+        _ = fusion.handle(.permissionChanged(granted: true))
+        press(&fusion, letter("h"), at: 12)
+        _ = fusion.handle(.rime(update("h", at: 12.1)))
+        #expect(fusion.session.pendingKeys == "h")
+
+        // 黑名单恢复：退出后无物理输入的旧组合等待边界。
+        _ = fusion.handle(.frontmostAppChanged("com.apple.keychainaccess"))
+        _ = fusion.handle(.frontmostAppChanged("com.apple.finder"))
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 13)))
+        #expect(fusion.session.pendingKeys == "")
+        _ = fusion.handle(.rime(update("", at: 13.5)))
+        _ = fusion.handle(.rime(update("yk", at: 14)))
+        #expect(fusion.session.pendingKeys == "yk")
     }
 
     @Test("数字键与空格选候选不算编码")
@@ -548,12 +801,14 @@ struct InputFusionTests {
         #expect(snapshot.paragraphs.last?.pieces.last?.text == "第3段")
     }
 
-    @Test("提交后的陈旧编码更新不产生重影")
+    @Test("提交后的陈旧编码更新在窗口内被抑制，空 update 照常归档")
     func staleUpdateAfterCommitIgnored() {
         var fusion = makeFusion()
         primeRime(&fusion)
         _ = fusion.handle(.rime(update("hc", at: 2)))
         _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
+        // 无物理输入、无已选前缀、编码也不匹配预期剩余：
+        // 在闸门窗口内按陈旧回声抑制，不重影、不重复编码。
         let snapshot = fusion.handle(.rime(update("hc", at: 3.1)))
         #expect(snapshot.paragraphs.count == 1)
         #expect(snapshot.currentParagraphID != nil)
@@ -562,6 +817,124 @@ struct InputFusionTests {
         let closed = fusion.handle(.rime(update("", at: 3.2)))
         #expect(closed.currentParagraphID == nil)
         #expect(closed.paragraphs.count == 1)
+    }
+
+    @Test("黑名单期间发生暂停恢复，退出黑名单后边界检查仍重新武装")
+    func blacklistExitRearmsAfterResumeDuringBlacklist() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.frontmostAppChanged("com.apple.keychainaccess"))
+        // 黑名单内暂停再恢复：resume 的 userResume 复位不得带走武装位。
+        _ = fusion.handle(.pause)
+        _ = fusion.handle(.resume)
+        _ = fusion.handle(.frontmostAppChanged("com.apple.finder"))
+
+        // 退出后无物理输入的旧组合 update 仍等待空组合边界。
+        _ = fusion.handle(.rime(update("heyk", selected: "鹤", consumed: 2, at: 13)))
+        #expect(fusion.session.pendingKeys == "")
+        _ = fusion.handle(.rime(update("", at: 13.5)))
+        _ = fusion.handle(.rime(update("yk", at: 14)))
+        #expect(fusion.session.pendingKeys == "yk")
+    }
+
+    @Test("携带进行中组合的 hello 同样进入边界等待，不撕裂显示")
+    func nonEmptyHelloDuringArmingWaitsForBoundary() {
+        var fusion = makeFusion()
+        // 部署 hello 携带非空编码：视为旧组合，先等待边界。
+        let hello = fusion.handle(.rime(RimeWireEvent(
+            kind: .hello, timestamp: 10, code: "heyk",
+            selectedText: "鹤", consumedCodeLength: 2, receivedAt: 10
+        )))
+        #expect(hello.paragraphs.isEmpty)
+        #expect(fusion.session.pendingKeys == "")
+
+        // 旧组合收尾后从下一段恢复同步。
+        _ = fusion.handle(.rime(update("", at: 10.5)))
+        let next = fusion.handle(.rime(update("ni", at: 11)))
+        #expect(fusion.session.pendingKeys == "ni")
+        #expect(next.paragraphs.count == 1)
+    }
+
+    @Test("空 update 丢失：auto-select 剩余编码 update 立即恢复显示，同段已选前缀保持")
+    func missingClearUpdateRestRecoveredImmediately() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        // 真实 librime Speller::AutoSelectPreviousMatch（_auto_commit）序列：
+        // 输入 he（菜单含鹤）后补键 y 使整段转换失败 → set_input("he") 回显
+        // （selectedText=鹤、consumed=2）→ Commit（code=旧段全码 "he"）→
+        // Clear 空 update → set_input("y") 产生剩余编码 update。
+        _ = fusion.handle(.rime(update("h", at: 10)))
+        _ = fusion.handle(.rime(update("he", at: 10.2)))
+        _ = fusion.handle(.rime(update("hey", at: 10.5)))
+        _ = fusion.handle(.rime(update("he", selected: "鹤", consumed: 2, at: 10.8)))
+        _ = fusion.handle(.rime(commit("鹤", code: "he", at: 11)))
+        #expect(fusion.awaitingPostCommitClear)
+
+        // 空 Clear update 丢失：剩余编码 update 必须立即恢复，不得等下一次 commit。
+        let recovered = fusion.handle(.rime(update("y", at: 12)))
+        #expect(!fusion.awaitingPostCommitClear)
+        #expect(recovered.paragraphs.count == 2)
+        #expect(recovered.paragraphs[0].columns().map(\.text) == ["鹤"])
+        #expect(recovered.paragraphs[0].columns().map(\.pinyin) == ["he"])
+        #expect(recovered.paragraphs[1].pendingKeys == "y")
+        #expect(fusion.session.pendingKeys == "y")
+    }
+
+    @Test("空 update 丢失：带已选前缀的新 update 立即恢复显示")
+    func missingClearUpdateWithSelectedTextRecoveredImmediately() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("heyk", at: 10)))
+        _ = fusion.handle(.rime(commit("鹤影", code: "heyk", at: 11)))
+
+        // 剩余编码继续输入后又选中候选：update 携带 selectedText，闸门不得压住。
+        let recovered = fusion.handle(.rime(update("ykk", selected: "影", consumed: 2, at: 12)))
+        #expect(!fusion.awaitingPostCommitClear)
+        #expect(recovered.paragraphs.count == 2)
+        #expect(recovered.paragraphs[0].columns().map(\.text) == ["鹤", "影"])
+        #expect(recovered.paragraphs[1].pieces.first?.text == "影")
+        #expect(fusion.session.pendingKeys == "k")
+    }
+
+    @Test("commit 后重新敲键：下一个 update 属于新组合，立即恢复显示")
+    func typingAfterCommitAcceptsFollowingUpdate() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("hc", at: 2)))
+        _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
+        // 空 update 丢失，但用户在 commit 之后按下了字母键：
+        // 后续 update 是新组合回显，不得按陈旧回声抑制。
+        press(&fusion, letter("h"), at: 3.05)
+        let recovered = fusion.handle(.rime(update("h", at: 3.1)))
+        #expect(!fusion.awaitingPostCommitClear)
+        // 已确认的「好」归档为一张卡片；新组合「h」进入自己的卡片，
+        // commit 后的乐观编码不会被错并进已上屏卡片。
+        #expect(recovered.paragraphs.count == 2)
+        #expect(recovered.paragraphs[0].columns().map(\.text) == ["好"])
+        #expect(recovered.paragraphs[0].pendingKeys == "")
+        #expect(recovered.paragraphs[1].pendingKeys == "h")
+        #expect(fusion.session.pendingKeys == "h")
+    }
+
+    @Test("闸门超时：空 update 确已丢失时归档已确认内容并恢复即时显示")
+    func gateExpiresAndDisplayRecovers() {
+        var fusion = makeFusion()
+        primeRime(&fusion)
+        _ = fusion.handle(.rime(update("hc", at: 2)))
+        _ = fusion.handle(.rime(commit("好", code: "hc", at: 3)))
+        // 无法归类的非空回声在窗口内被抑制。
+        _ = fusion.handle(.rime(update("hc", at: 3.1)))
+        #expect(fusion.awaitingPostCommitClear)
+
+        // 到期后闸门解除：已确认内容归档，后续 update 立即显示。
+        _ = fusion.handle(.tick(now: 3 + InputFusion.postCommitGateTimeout + 0.1))
+        #expect(!fusion.awaitingPostCommitClear)
+        #expect(fusion.snapshot().paragraphs.count == 1)
+        #expect(fusion.snapshot().paragraphs[0].columns().map(\.text) == ["好"])
+
+        let next = fusion.handle(.rime(update("hc", at: 5.3)))
+        #expect(next.paragraphs.count == 2)
+        #expect(next.paragraphs[1].pendingKeys == "hc")
     }
 
     @Test("插件卸载后回到未连接状态并清空当前段")

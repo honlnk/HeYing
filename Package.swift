@@ -25,6 +25,11 @@ let package = Package(
             dependencies: ["HeYingCore"],
             path: "Tests/HeYingCoreTests",
             exclude: ["Support"]
+        ),
+        .testTarget(
+            name: "HeYingAppTests",
+            dependencies: ["HeYingApp"],
+            path: "Tests/HeYingAppTests"
         )
     ],
     swiftLanguageModes: [.v5]
