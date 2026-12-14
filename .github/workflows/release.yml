@@ -1,0 +1,122 @@
+# HeYing macOS Release:
+# - git push tag vX.Y.Z           → 测试门禁 → 校验版本号 → 构建 arm64 DMG → 发布 GitHub Release
+#   （含 -alpha / -beta / -rc 后缀自动标记为 Pre-release，其余为正式 Release）
+# - workflow_dispatch             → 只跑测试 + 构建 DMG + 上传 workflow artifact（验证用，不碰 Release）
+#
+# 免签名开源分发路线：无需 Apple Developer 证书/公证，仅依赖 GITHUB_TOKEN。
+#
+# 资产命名契约（官网与 scripts/install.sh 按此解析）：
+#   HeYing_<ver>_aarch64.dmg        macOS (Apple Silicon) 版本归档包
+#   HeYing_latest_aarch64.dmg       最新正式版固定别名（仅正式 Release 附带，用于官网无 API 限流兜底直链）
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Test, Build & Release macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve & verify version
+        id: ver
+        run: |
+          set -euo pipefail
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "tag=$TAG_VER Info.plist=$PLIST_VER"
+            if [[ "$TAG_VER" != "$PLIST_VER" ]]; then
+              echo "::error::版本号不一致：tag=$TAG_VER，Resources/Info.plist=$PLIST_VER。请先执行 scripts/bump-version.sh 对齐版本号。"
+              exit 1
+            fi
+            VERSION="$TAG_VER"
+          else
+            VERSION="$PLIST_VER"
+          fi
+
+          if [[ "$VERSION" =~ -(alpha|beta|rc) ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          swift test --filter HeYingCoreTests
+          for suite in AppControllerTests HotkeyManagerTests AppControllerHotkeyTests KeyFaceRenderingTests PanelGeometryTests PanelInteractionTests PanelLifecycleTests; do
+            swift test --filter "HeYingAppTests.${suite}"
+          done
+
+      - name: Build & package DMG
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: bash scripts/build_dmg.sh
+
+      - name: Collect release assets
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          IS_PRERELEASE: ${{ steps.ver.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          cp "dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_${VERSION}_aarch64.dmg"
+          if [[ "$IS_PRERELEASE" != "true" ]]; then
+            cp "dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_latest_aarch64.dmg"
+          fi
+          ls -lh release-assets
+
+      - name: Render release notes
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed "s/{{VERSION}}/${VERSION}/g" .github/release-notes.md > /tmp/release-notes.md
+
+      - name: Create Release & upload assets (tag push)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          IS_PRERELEASE: ${{ steps.ver.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::notice::Release $GITHUB_REF_NAME 已存在，复用并覆盖上传资产"
+          else
+            EXTRA_ARGS=()
+            if [[ "$IS_PRERELEASE" == "true" ]]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$GITHUB_REF_NAME" \
+              "${EXTRA_ARGS[@]}" \
+              --title "鹤影 v${VERSION}" \
+              --notes-file /tmp/release-notes.md
+          fi
+          gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+
+      - name: Upload workflow artifact (manual run)
+        if: github.event_name != 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: HeYing-${{ steps.ver.outputs.version }}-macos-arm64
+          path: release-assets/*
+          retention-days: 7
