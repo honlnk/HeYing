@@ -81,7 +81,7 @@
 - **终端一键安装（推荐 · 免 Gatekeeper 弹窗）**：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/master/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.sh | sh
 ```
 
 > 若通过浏览器直接下载 DMG 并在首次打开时遇到「无法验证开发者」提示，可在 **系统设置 → 隐私与安全性** 点击「仍要打开」，或执行 `xattr -cr /Applications/HeYing.app`。

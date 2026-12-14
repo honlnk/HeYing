@@ -51,6 +51,6 @@ VERIFY_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
 
 printf '✔ 版本号已同步：%s (%s) → %s (%s)\n' "$OLD_SHORT" "$OLD_BUILD" "$NEW_SHORT" "$NEW_BUILD"
 printf '\n后续步骤：\n'
-printf '  1. 提交改动并合并进 master\n'
+printf '  1. 提交改动并合并进 main\n'
 printf '  2. git tag %s && git push origin %s\n' "$TAG" "$TAG"
 printf '  3. 等待 GitHub Actions 构建完成，检查 https://heying.honlnk.com 已展示新版本\n'

@@ -3,7 +3,7 @@
 > 文档状态：**已完成（v1.0）**  
 > 定稿日期：2026-12-14  
 > 参考范式：同级项目 `gpt-image-studio` 的免签名 macOS 分发与 GitHub Pages 部署方案  
-> 默认仓库分支：`master`（公开仓库 `honlnk/HeYing`）
+> 默认仓库分支：`main`（公开仓库 `honlnk/HeYing`；日常开发分支 `dev`）
 > 首版目标：`v0.1.0`（用户已确认域名 `https://heying.honlnk.com` 及推送发版授权）
 
 ---
@@ -20,7 +20,7 @@
    - 版本号一键同步脚本（同步更新应用配置中的对外版本号与递增构建号，并输出后续发版指令）；
    - 专属 macOS 的一键终端安装脚本（利用命令行下载不附带隔离属性的特性，免签名零警告自动下载并安装最新版）；
    - Release Notes 模板（含免签名应用的首次打开放行指引）。
-3. **独立项目官网**：位于仓库内 `website/` 目录，零构建依赖的纯静态页面，随 `master` 分支自动部署至 GitHub Pages 并绑定自定义域名 `https://heying.honlnk.com`（阿里云 DNS `CNAME` 指向 `honlnk.github.io`）。首页提供：
+3. **独立项目官网**：位于仓库内 `website/` 目录，零构建依赖的纯静态页面，随 `main` 分支自动部署至 GitHub Pages 并绑定自定义域名 `https://heying.honlnk.com`（阿里云 DNS `CNAME` 指向 `honlnk.github.io`）。首页提供：
    - 产品介绍与现有动态演示图、浅色/深色主题预览；
    - **默认下载最新版**的 macOS 主下载按钮（Apple Silicon DMG）；
    - **专属 macOS 一键终端快速安装指令**（支持一键复制）；
@@ -58,7 +58,7 @@ flowchart LR
     Test --> Build["macos-latest 编译并封装 DMG"]
     Build --> Rel["GitHub Releases 托管安装包"]
 
-    Master["推送 master 分支改动"] --> Pages["GitHub Actions 部署静态官网"]
+    Main["推送 main 分支改动"] --> Pages["GitHub Actions 部署静态官网"]
     Pages --> Site["https://heying.honlnk.com"]
 
     Rel -.->|"实时读取最新版本与直链"| Site
@@ -129,7 +129,7 @@ flowchart LR
      - 核心特性与隐私承诺区：按需唤起、卡顿提示、鼠须管可选联动、纯本地零联网；
      - 安装与放行指引区：说明免签名应用首次打开的两种放行方式，以及「输入监控」权限说明。
 2. **官网自动部署工作流**（`.github/workflows/deploy-website.yml`）：
-   - 触发条件：推送 `master` 分支（涉及 `website/` 或演示图片改动时）及 `workflow_dispatch`；
+   - 触发条件：推送 `main` 分支（涉及 `website/` 或演示图片改动时）及 `workflow_dispatch`；
    - 将 `website/` 与所需演示素材组装后发布至 GitHub Pages（`actions/deploy-pages@v4`）。
 3. **DNS 与 GitHub Pages 配置**：
    - 使用本地 `aliyun --profile dns-operator` 为 `honlnk.com` 添加 `RR=heying`、`Type=CNAME`、`Value=honlnk.github.io` 的解析记录；
