@@ -24,6 +24,7 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources/rime"
 
 cp "$BIN_PATH" "$CONTENTS/MacOS/HeYingApp"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
+cp "$ROOT/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp "$ROOT/Resources/rime/heying_notifier.lua" "$CONTENTS/Resources/rime/heying_notifier.lua"
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 

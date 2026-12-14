@@ -57,26 +57,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func refreshIcon() {
         let snapshot = controller.snapshot
-        let symbol: String
+        let iconImage: NSImage?
         switch snapshot.state {
         case .normal:
-            symbol = "bird.fill"
-        case .english:
-            symbol = "bird"
+            iconImage = Self.makeCraneTemplateIcon(filled: true)
+        case .english, .rimeDisconnected:
+            iconImage = Self.makeCraneTemplateIcon(filled: false)
         case .paused:
-            symbol = "pause.circle"
+            iconImage = Self.makeSymbolIcon("pause.circle")
         case .missingPermission:
-            symbol = "lock.shield"
-        case .rimeDisconnected:
-            symbol = "bird"
+            iconImage = Self.makeSymbolIcon("lock.shield")
         case .blacklisted:
-            symbol = "eye.slash"
+            iconImage = Self.makeSymbolIcon("eye.slash")
         }
 
         if let button = statusItem.button {
-            if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "鹤影")?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)) {
-                image.isTemplate = true
+            if let image = iconImage {
                 button.image = image
                 button.title = ""
             } else {
@@ -88,6 +84,90 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 ? "鹤影 · \(status) · Rime 已连接"
                 : "鹤影 · \(status) · \(controller.rimeStatus.displayName)"
         }
+    }
+
+    private static func makeSymbolIcon(_ symbol: String) -> NSImage? {
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "鹤影")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)) else {
+            return nil
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    /// 按 A3 双翼飞鹤主标比例绘制的 18pt 矢量模板图（自动适配深浅色状态栏）。
+    private static func makeCraneTemplateIcon(filled: Bool) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.saveGState()
+            ctx.translateBy(x: rect.minX, y: rect.minY)
+            ctx.scaleBy(x: rect.width / 24.0, y: rect.height / 24.0)
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+
+            if filled {
+                let backWing = CGMutablePath()
+                backWing.move(to: CGPoint(x: 11.4, y: 11.8))
+                backWing.addCurve(to: CGPoint(x: 15.8, y: 20.4), control1: CGPoint(x: 12.6, y: 15.4), control2: CGPoint(x: 14.2, y: 18.8))
+                backWing.addCurve(to: CGPoint(x: 14.3, y: 12.2), control1: CGPoint(x: 16.0, y: 17.6), control2: CGPoint(x: 15.6, y: 14.2))
+                backWing.closeSubpath()
+
+                let body = CGMutablePath()
+                body.move(to: CGPoint(x: 22.6, y: 13.0))
+                body.addCurve(to: CGPoint(x: 18.2, y: 13.5), control1: CGPoint(x: 20.9, y: 13.3), control2: CGPoint(x: 19.6, y: 14.1))
+                body.addCurve(to: CGPoint(x: 13.6, y: 10.6), control1: CGPoint(x: 16.6, y: 12.9), control2: CGPoint(x: 15.3, y: 10.7))
+                body.addCurve(to: CGPoint(x: 5.0, y: 20.0), control1: CGPoint(x: 11.6, y: 13.9), control2: CGPoint(x: 8.6, y: 17.8))
+                body.addCurve(to: CGPoint(x: 9.2, y: 9.2), control1: CGPoint(x: 4.9, y: 15.2), control2: CGPoint(x: 6.7, y: 11.7))
+                body.addCurve(to: CGPoint(x: 2.0, y: 3.6), control1: CGPoint(x: 7.0, y: 7.4), control2: CGPoint(x: 4.5, y: 5.2))
+                body.addCurve(to: CGPoint(x: 10.2, y: 7.2), control1: CGPoint(x: 5.0, y: 5.0), control2: CGPoint(x: 7.8, y: 6.8))
+                body.addCurve(to: CGPoint(x: 17.6, y: 11.6), control1: CGPoint(x: 13.8, y: 7.4), control2: CGPoint(x: 16.0, y: 9.6))
+                body.addCurve(to: CGPoint(x: 22.6, y: 13.0), control1: CGPoint(x: 19.2, y: 12.6), control2: CGPoint(x: 20.6, y: 12.6))
+                body.closeSubpath()
+
+                ctx.setFillColor(NSColor.black.withAlphaComponent(0.55).cgColor)
+                ctx.addPath(backWing)
+                ctx.fillPath()
+
+                ctx.setFillColor(NSColor.black.cgColor)
+                ctx.addPath(body)
+                ctx.fillPath()
+            } else {
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+
+                let backWing = CGMutablePath()
+                backWing.move(to: CGPoint(x: 12.1, y: 13.2))
+                backWing.addCurve(to: CGPoint(x: 15.8, y: 20.1), control1: CGPoint(x: 13.1, y: 15.9), control2: CGPoint(x: 14.4, y: 18.6))
+                backWing.addCurve(to: CGPoint(x: 14.6, y: 12.2), control1: CGPoint(x: 16.0, y: 17.4), control2: CGPoint(x: 15.6, y: 14.3))
+                ctx.setStrokeColor(NSColor.black.withAlphaComponent(0.65).cgColor)
+                ctx.setLineWidth(1.25)
+                ctx.addPath(backWing)
+                ctx.strokePath()
+
+                let main = CGMutablePath()
+                main.move(to: CGPoint(x: 22.2, y: 12.9))
+                main.addCurve(to: CGPoint(x: 18.0, y: 13.4), control1: CGPoint(x: 20.6, y: 13.2), control2: CGPoint(x: 19.3, y: 13.9))
+                main.addCurve(to: CGPoint(x: 13.4, y: 10.6), control1: CGPoint(x: 16.5, y: 12.8), control2: CGPoint(x: 15.1, y: 10.7))
+                main.addCurve(to: CGPoint(x: 5.2, y: 19.8), control1: CGPoint(x: 11.4, y: 13.8), control2: CGPoint(x: 8.6, y: 17.6))
+                main.addCurve(to: CGPoint(x: 9.2, y: 9.1), control1: CGPoint(x: 5.1, y: 15.0), control2: CGPoint(x: 6.8, y: 11.5))
+                main.addCurve(to: CGPoint(x: 2.3, y: 3.9), control1: CGPoint(x: 7.1, y: 7.4), control2: CGPoint(x: 4.7, y: 5.4))
+                main.move(to: CGPoint(x: 7.6, y: 6.8))
+                main.addCurve(to: CGPoint(x: 17.8, y: 11.7), control1: CGPoint(x: 11.8, y: 7.0), control2: CGPoint(x: 15.4, y: 9.3))
+                main.addCurve(to: CGPoint(x: 22.2, y: 12.9), control1: CGPoint(x: 19.3, y: 12.5), control2: CGPoint(x: 20.6, y: 12.6))
+
+                ctx.setStrokeColor(NSColor.black.cgColor)
+                ctx.setLineWidth(1.3)
+                ctx.addPath(main)
+                ctx.strokePath()
+            }
+
+            ctx.restoreGState()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "鹤影"
+        return image
     }
 
     private func statusTitle(_ snapshot: FusionSnapshot) -> String {

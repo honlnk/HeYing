@@ -8,6 +8,8 @@
 	<string>鹤影</string>
 	<key>CFBundleExecutable</key>
 	<string>HeYingApp</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.honlnk.heying</string>
 	<key>CFBundleInfoDictionaryVersion</key>
