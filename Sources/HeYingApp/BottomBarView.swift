@@ -9,6 +9,7 @@ struct BottomBarView: View {
     let onToggleHintMode: () -> Void
     let onTogglePause: () -> Void
     let onOpenSettings: () -> Void
+    var onOpenWebsite: () -> Void = { ProjectLinks.openWebsite() }
 
     var body: some View {
         HStack(spacing: 8 * theme.scale) {
@@ -32,6 +33,13 @@ struct BottomBarView: View {
                 tint: theme.textSecondary,
                 theme: theme,
                 action: onOpenSettings
+            )
+            BottomActionButton(
+                icon: "arrow.down.circle.fill",
+                title: "官网",
+                tint: theme.textSecondary,
+                theme: theme,
+                action: onOpenWebsite
             )
 
             Spacer(minLength: 10)

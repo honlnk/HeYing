@@ -69,7 +69,8 @@ struct PanelRootView: View {
                 controller.setHintMode(settings.hintMode == .persistent ? .stutter : .persistent)
             },
             onTogglePause: { controller.togglePause() },
-            onOpenSettings: onOpenSettings
+            onOpenSettings: onOpenSettings,
+            onOpenWebsite: { ProjectLinks.openWebsite() }
         )
     }
 }
@@ -86,6 +87,7 @@ struct PanelContent: View {
     let onToggleHintMode: () -> Void
     let onTogglePause: () -> Void
     let onOpenSettings: () -> Void
+    var onOpenWebsite: () -> Void = { ProjectLinks.openWebsite() }
 
     @State private var hovering = false
 
@@ -131,7 +133,8 @@ struct PanelContent: View {
                     theme: theme,
                     onToggleHintMode: onToggleHintMode,
                     onTogglePause: onTogglePause,
-                    onOpenSettings: onOpenSettings
+                    onOpenSettings: onOpenSettings,
+                    onOpenWebsite: onOpenWebsite
                 )
                 .opacity(showsBottomBar ? 1 : 0)
                 .allowsHitTesting(showsBottomBar)

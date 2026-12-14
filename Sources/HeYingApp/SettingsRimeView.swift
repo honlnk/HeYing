@@ -165,6 +165,21 @@ struct AboutSettingsView: View {
                 }
             }
 
+            SettingsCard(title: "官网与更新", subtitle: "在项目官网查看使用说明并下载最新 macOS 安装包。") {
+                HStack(spacing: 10) {
+                    Button {
+                        ProjectLinks.openWebsite()
+                    } label: {
+                        Label("打开官网下载最新版", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Text(ProjectLinks.websiteURL.absoluteString)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+            }
+
             SettingsCard(title: "读取与保存边界", subtitle: "全部数据只在本机内存中流转。") {
                 privacyRow(icon: "keyboard", title: "会读取", detail: "面板显示期间读取键盘按键、鼠标点击、前台应用、输入源与 Rime 事件；鼠标位置仅在唤起时用于选择所在屏幕，关闭面板后停止普通按键监听与 Rime 通信。")
                 Divider()
@@ -172,7 +187,7 @@ struct AboutSettingsView: View {
                 Divider()
                 privacyRow(icon: "eye.slash", title: "绝不保存", detail: "按键、拼音、候选词与上屏文字不写入任何磁盘文件。")
                 Divider()
-                privacyRow(icon: "network.slash", title: "不联网", detail: "应用包不含网络客户端代码，不声明网络权限，不做遥测或更新检查。")
+                privacyRow(icon: "network.slash", title: "不联网", detail: "应用包不含网络客户端代码，不声明网络权限，不做遥测或自动更新检查；仅在主动点击官网按钮时由系统浏览器打开网页。")
             }
 
             SettingsCard(title: "首次引导", subtitle: "可随时重新查看权限、Rime 接入与两种面板快捷键说明。") {
