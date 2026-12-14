@@ -104,13 +104,13 @@ jobs:
           set -euo pipefail
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "::notice::Release $GITHUB_REF_NAME 已存在，复用并覆盖上传资产"
-          else
-            EXTRA_ARGS=()
-            if [[ "$IS_PRERELEASE" == "true" ]]; then
-              EXTRA_ARGS+=(--prerelease)
-            fi
+          elif [[ "$IS_PRERELEASE" == "true" ]]; then
             gh release create "$GITHUB_REF_NAME" \
-              "${EXTRA_ARGS[@]}" \
+              --prerelease \
+              --title "鹤影 v${VERSION}" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" \
               --title "鹤影 v${VERSION}" \
               --notes-file /tmp/release-notes.md
           fi
