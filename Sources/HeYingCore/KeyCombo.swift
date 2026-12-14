@@ -32,6 +32,24 @@ public struct KeyCombo: Codable, Equatable, Hashable, Sendable {
         shift: false
     )
 
+    /// 键位面板的全局开关快捷键，默认 `Control + Option + K`。
+    public static let defaultKeymapPanel = KeyCombo(
+        keyCode: 40, // K
+        command: false,
+        option: true,
+        control: true,
+        shift: false
+    )
+
+    /// 完整面板的全局开关快捷键，默认 `Control + Option + L`。
+    public static let defaultFullPanel = KeyCombo(
+        keyCode: 37, // L
+        command: false,
+        option: true,
+        control: true,
+        shift: false
+    )
+
     /// 录制时要求至少包含 Control / Option / Command 之一，避免误吞普通字母。
     public var isValidGlobalShortcut: Bool {
         control || option || command

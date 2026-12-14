@@ -15,7 +15,7 @@ struct OnboardingFlowTests {
         #expect(flow.step == .rime)
         let third = flow.advance(permissionGranted: true)
         #expect(third)
-        #expect(flow.step == .display)
+        #expect(flow.step == .panels)
         #expect(flow.isLastStep)
         let fourth = flow.advance(permissionGranted: true)
         #expect(!fourth)
@@ -36,13 +36,13 @@ struct OnboardingFlowTests {
     func skipRime() {
         var flow = OnboardingFlow(step: .rime)
         flow.skipRime()
-        #expect(flow.step == .display)
+        #expect(flow.step == .panels)
         #expect(flow.skippedRime)
     }
 
     @Test("上一步在各步骤间回退")
     func goBack() {
-        var flow = OnboardingFlow(step: .display)
+        var flow = OnboardingFlow(step: .panels)
         let firstBack = flow.goBack()
         #expect(firstBack)
         #expect(flow.step == .rime)

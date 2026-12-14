@@ -4,14 +4,14 @@ public enum OnboardingStep: Int, CaseIterable, Sendable {
     case privacy
     case permission
     case rime
-    case display
+    case panels
 
     public var title: String {
         switch self {
         case .privacy: return "隐私承诺"
         case .permission: return "输入监控"
         case .rime: return "Rime 接入"
-        case .display: return "选择副屏"
+        case .panels: return "面板与快捷键"
         }
     }
 }
@@ -27,7 +27,7 @@ public struct OnboardingFlow: Equatable, Sendable {
     }
 
     public var isFirstStep: Bool { step == .privacy }
-    public var isLastStep: Bool { step == .display }
+    public var isLastStep: Bool { step == .panels }
 
     @discardableResult
     public mutating func advance(permissionGranted: Bool) -> Bool {
@@ -40,9 +40,9 @@ public struct OnboardingFlow: Equatable, Sendable {
             step = .rime
             return true
         case .rime:
-            step = .display
+            step = .panels
             return true
-        case .display:
+        case .panels:
             return false
         }
     }
@@ -58,7 +58,7 @@ public struct OnboardingFlow: Equatable, Sendable {
         case .rime:
             step = .permission
             return true
-        case .display:
+        case .panels:
             step = .rime
             return true
         }
@@ -67,6 +67,6 @@ public struct OnboardingFlow: Equatable, Sendable {
     public mutating func skipRime() {
         guard step == .rime else { return }
         skippedRime = true
-        step = .display
+        step = .panels
     }
 }

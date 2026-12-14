@@ -174,17 +174,69 @@ struct PanelPresentationTests {
         }
     }
 
-    @Test("Rime 未连接时提示第三栏占位，且点击穿透状态透出")
+    @Test("已绑定 Rime 但未连接时提示第三栏占位，且点击穿透状态透出")
     func disconnectedPresentation() {
         let settings = AppSettings(clickThrough: true)
         let presentation = PanelPresentation(
             snapshot: makeSnapshot(state: .rimeDisconnected, rimeConnected: false),
             settings: settings,
-            rimeStatus: .pluginNotInstalled
+            rimeStatus: .installedNotConnected
         )
+        #expect(presentation.rimeBound)
         #expect(presentation.showsRimePlaceholder)
+        #expect(presentation.rimeRowHint == "Rime 待连接")
+        #expect(presentation.statusSubtitle == "Rime 未连接，上屏文字不可用")
         #expect(presentation.clickThrough)
-        #expect(presentation.rimeText == "插件未安装")
+        #expect(presentation.rimeText == "已安装，待连接")
         #expect(presentation.hintModeText == "常驻提示")
+    }
+
+    @Test("D12：未安装鼠须管 / 从未安装插件时不显示第三栏，也不留占位")
+    func unboundHidesRimeRow() {
+        let settings = AppSettings()
+        for status in [RimePluginStatus.squirrelNotInstalled, .pluginNotInstalled] {
+            let presentation = PanelPresentation(
+                snapshot: makeSnapshot(state: .rimeDisconnected, rimeConnected: false),
+                settings: settings,
+                rimeStatus: status
+            )
+            #expect(!presentation.rimeBound)
+            #expect(!presentation.showsRimePlaceholder)
+            #expect(presentation.rimeRowHint == nil)
+            #expect(presentation.statusSubtitle == "未绑定 Rime，只显示按键与拼音")
+        }
+        #expect(RimePluginStatus.squirrelNotInstalled.displayName == "未安装鼠须管")
+        #expect(RimePluginStatus.pluginNotInstalled.displayName == "插件未安装")
+    }
+
+    @Test("D12：已绑定待连接保留第三栏并提示；安装失效提示需要重装；已连接正常显示")
+    func boundKeepsRimeRow() {
+        let settings = AppSettings()
+        let waiting = PanelPresentation(
+            snapshot: makeSnapshot(state: .rimeDisconnected, rimeConnected: false),
+            settings: settings,
+            rimeStatus: .installedNotConnected
+        )
+        #expect(waiting.rimeBound)
+        #expect(waiting.showsRimePlaceholder)
+        #expect(waiting.rimeRowHint == "Rime 待连接")
+
+        let repair = PanelPresentation(
+            snapshot: makeSnapshot(state: .rimeDisconnected, rimeConnected: false),
+            settings: settings,
+            rimeStatus: .installNeedsRepair
+        )
+        #expect(repair.rimeBound)
+        #expect(repair.showsRimePlaceholder)
+        #expect(repair.rimeRowHint == "插件需重装")
+
+        let connected = PanelPresentation(
+            snapshot: makeSnapshot(state: .normal, rimeConnected: true),
+            settings: settings,
+            rimeStatus: .connected
+        )
+        #expect(connected.rimeBound)
+        #expect(!connected.showsRimePlaceholder)
+        #expect(connected.rimeRowHint == nil)
     }
 }

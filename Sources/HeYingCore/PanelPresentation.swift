@@ -31,7 +31,12 @@ public struct PanelPresentation: Equatable, Sendable {
     public var languageText: String
     public var cards: [PanelCardPresentation]
     public var keyboardEmphasis: KeyboardLegendEmphasis
+    /// 已安装鼠须管与插件：上屏这一行应当保留。
+    public var rimeBound: Bool
+    /// 已绑定 Rime 但暂不可用时，第三栏留占位（「—」）。
     public var showsRimePlaceholder: Bool
+    /// 第三栏行尾的极简提示（已绑定但暂不可用）。
+    public var rimeRowHint: String?
     public var clickThrough: Bool
 
     public init(snapshot: FusionSnapshot, settings: AppSettings, rimeStatus: RimePluginStatus) {
@@ -40,7 +45,12 @@ public struct PanelPresentation: Equatable, Sendable {
         rimeText = rimeStatus.displayName
         hintModeText = settings.hintMode.displayName
         clickThrough = settings.clickThrough
-        showsRimePlaceholder = snapshot.state == .rimeDisconnected
+        // 未绑定 Rime 时整行不渲染上屏内容；已绑定但未连接时才留占位与提示。
+        self.rimeBound = rimeStatus.isBound
+        showsRimePlaceholder = rimeBound && snapshot.state == .rimeDisconnected
+        rimeRowHint = showsRimePlaceholder
+            ? KeymapSummaryPresentation.disconnectedHint(for: rimeStatus)
+            : nil
         if snapshot.state == .english {
             languageText = snapshot.inputSourceKind == .fullPinyin ? "全拼" : "英文"
         } else {
@@ -64,7 +74,10 @@ public struct PanelPresentation: Equatable, Sendable {
             statusSubtitle = "授权后自动开始监听"
         case .rimeDisconnected:
             statusTitle = "监听中"
-            statusSubtitle = "Rime 未连接，上屏文字不可用"
+            // 未绑定时第三栏整行不显示，状态条相应说明，不再提「上屏文字不可用」。
+            statusSubtitle = rimeStatus.isBound
+                ? "Rime 未连接，上屏文字不可用"
+                : "未绑定 Rime，只显示按键与拼音"
         case .blacklisted:
             statusTitle = "此应用中不监听"
             statusSubtitle = "切换到其他应用后自动恢复"

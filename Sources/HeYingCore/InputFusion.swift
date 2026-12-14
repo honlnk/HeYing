@@ -79,6 +79,7 @@ public enum FusionEvent: Equatable, Sendable {
     case rimeAvailabilityChanged(installed: Bool)
     case pause
     case resume
+    case panelClosed
     case wake
     case tick(now: TimeInterval)
 }
@@ -285,6 +286,8 @@ public struct InputFusion: Sendable {
             pause()
         case .resume:
             resume()
+        case .panelClosed:
+            handlePanelClosed()
         case .wake:
             handleWake()
         case .tick(let time):
@@ -939,6 +942,14 @@ public struct InputFusion: Sendable {
         highlights.clear()
         // 用户主动恢复：首条有效 update 立即显示，不吞首条事件。
         resetRimeSessionState(kind: .userResume)
+        revision += 1
+    }
+
+    private mutating func handlePanelClosed() {
+        session.clearAll()
+        hint.setParagraphActive(false)
+        highlights.clear()
+        resetRimeSessionState(kind: .environmentReset)
         revision += 1
     }
 
