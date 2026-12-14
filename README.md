@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift & SwiftUI" />
   <img src="https://img.shields.io/badge/Rime-%E9%BC%A0%E9%A1%BB%E7%AE%A1%E5%8F%AF%E9%80%89%E8%81%94%E5%8A%A8-0F766E?style=flat-square" alt="鼠须管可选联动" />
   <img src="https://img.shields.io/badge/%E9%9A%90%E7%A7%81-%E4%B8%8D%E8%81%94%E7%BD%91%20%C2%B7%20%E4%BB%85%E9%A9%BB%E7%95%99%E5%86%85%E5%AD%98-2563EB?style=flat-square" alt="不联网 仅驻留内存" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <br />
@@ -223,3 +224,9 @@ HEYING_SNAPSHOT_DIR=/tmp/heying-snapshots swift test --filter PanelSnapshotTests
 - **开机自启**：依赖 macOS 系统登录项能力，建议将应用放入 `/Applications` 目录后再开启开机自启。
 - **输入源自适应**：切换至系统全拼或英文输入法时，面板自动隐藏双拼声韵母标注并仅保留按键反馈；切回鼠须管中文模式后立即恢复双拼提示。
 - **未绑定鼠须管**：不接入鼠须管时，出于隐私边界鹤影不会读取目标应用的输入框内容，因此只显示按键与小鹤双拼还原的拼音，不显示实际选词上屏结果。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。
