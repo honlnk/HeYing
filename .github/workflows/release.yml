@@ -58,6 +58,9 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
 
+      - name: Install Lua for Rime IPC integration tests
+        run: brew install lua
+
       - name: Run unit tests
         run: |
           set -euo pipefail
