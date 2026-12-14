@@ -1,0 +1,54 @@
+# Deploy Website to GitHub Pages (https://heying.honlnk.com)
+name: Deploy Website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "website/**"
+      - "docs/assets/**"
+      - "Resources/Assets/AppIcon-1024.png"
+      - ".github/workflows/deploy-website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Build & Deploy GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble static site
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/assets
+          cp -R website/. _site/
+          cp Resources/Assets/AppIcon-1024.png _site/assets/AppIcon-1024.png
+          cp docs/assets/*.gif docs/assets/*.png _site/assets/
+          ls -la _site _site/assets
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

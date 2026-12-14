@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>鹤影 · HeYing — 专为 macOS 打造的小鹤双拼按需练习助手</title>
+  <meta name="description" content="鹤影（HeYing）是专为 macOS 14+ 打造的按需唤起小鹤双拼练习助手。常驻菜单栏、卡顿自动浮现键位、拖拽晃动即关、支持鼠须管可选联动、纯本地零联网。" />
+  <link rel="icon" type="image/png" href="assets/AppIcon-1024.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#top">
+        <img class="brand-icon" src="assets/AppIcon-1024.png" alt="鹤影图标" width="28" height="28" />
+        <span class="brand-name">鹤影</span>
+        <span class="brand-en">HeYing</span>
+      </a>
+      <nav class="nav">
+        <a href="#preview">界面预览</a>
+        <a href="#features">核心特性</a>
+        <a href="#install-guide">安装说明</a>
+        <a href="https://github.com/honlnk/HeYing" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-inner">
+        <img class="hero-icon" src="assets/AppIcon-1024.png" alt="鹤影应用图标" width="84" height="84" />
+        <h1>鹤影 · HeYing</h1>
+        <p class="hero-tagline">专为 macOS 打造的按需唤起小鹤双拼练习助手</p>
+        <p class="hero-sub">常驻菜单栏 · 卡顿自动浮现键位 · 拖拽晃动即关 · 纯本地零联网</p>
+
+        <div class="badges" aria-label="系统要求与特性">
+          <span class="badge">macOS 14+</span>
+          <span class="badge">Apple Silicon</span>
+          <span class="badge">纯本地零联网</span>
+          <span class="badge">鼠须管可选联动</span>
+        </div>
+
+        <div class="download-box" id="download">
+          <div class="download-actions">
+            <a
+              id="download-btn"
+              class="btn-primary"
+              href="https://github.com/honlnk/HeYing/releases/latest/download/HeYing_latest_aarch64.dmg"
+            >
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="download-label">下载 macOS 最新版</span>
+            </a>
+            <a
+              id="releases-link"
+              class="btn-secondary"
+              href="https://github.com/honlnk/HeYing/releases"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              历史版本
+            </a>
+          </div>
+          <p id="release-meta" class="release-meta">
+            Apple Silicon（M1 / M2 / M3 / M4）· 自动获取最新正式版 DMG
+          </p>
+
+          <div class="cli-card">
+            <div class="cli-header">
+              <span class="cli-title">macOS 终端快速安装（推荐 · 免 Gatekeeper 弹窗）</span>
+              <button id="copy-cmd-btn" class="copy-btn" type="button" aria-label="复制安装命令">
+                复制命令
+              </button>
+            </div>
+            <pre class="cli-code"><code id="install-cmd">curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/master/scripts/install.sh | sh</code></pre>
+            <p class="cli-note">自动获取最新正式版并安装到 <code>/Applications/HeYing.app</code>，命令行下载不附带隔离属性。</p>
+          </div>
+        </div>
+
+        <figure class="hero-demo">
+          <img src="assets/demo-stutter-hint.gif" alt="鹤影键位面板卡顿提示动态演示" loading="eager" />
+          <figcaption>键位面板「卡顿提示」模式：流畅输入时只显示简洁字母；停顿忘键时自动浮现小鹤双拼声韵母布局，音节完成后自动隐去。</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="preview">
+      <div class="container">
+        <div class="section-head">
+          <h2>两级面板，按需切换</h2>
+          <p>日常查键用紧凑的键位面板，系统练习切到完整面板，随时切换不中断输入历史。</p>
+        </div>
+
+        <figure class="demo-wide">
+          <img src="assets/demo-full-panel.gif" alt="鹤影完整面板三栏联动动态演示" loading="lazy" />
+          <figcaption>完整面板：按键 · 拼音 · 上屏三栏联动（接入鼠须管后实时显示真实上屏汉字与剩余编码）。</figcaption>
+        </figure>
+
+        <div class="gallery">
+          <figure class="shot">
+            <img src="assets/keymap-panel-light.png" alt="键位面板浅色模式" loading="lazy" />
+            <figcaption>键位面板 · 浅色模式</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/keymap-panel-dark.png" alt="键位面板深色模式" loading="lazy" />
+            <figcaption>键位面板 · 深色模式</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/full-panel-light.png" alt="完整面板浅色模式" loading="lazy" />
+            <figcaption>完整面板 · 浅色模式</figcaption>
+          </figure>
+          <figure class="shot">
+            <img src="assets/full-panel-dark.png" alt="完整面板深色模式" loading="lazy" />
+            <figcaption>完整面板 · 深色模式</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="features">
+      <div class="container">
+        <div class="section-head">
+          <h2>轻巧、克制、顺手</h2>
+          <p>需要时一秒出现，用完顺手甩掉，不打断你的主工作流。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>卡顿提示，护航肌肉记忆</h3>
+            <p>流畅打字时键面保持干净的大号字母；停顿超时、打出非法组合或按退格时，小鹤声韵母标注自动浮现，音节合法完成后隐去。也支持切为「常驻提示」。</p>
+          </article>
+          <article class="feature-card">
+            <h3>两套全局快捷键</h3>
+            <p>默认 <code>⌃⌥K</code> 唤起键位面板、<code>⌃⌥L</code> 唤起完整面板，<code>⌃⌥H</code> 随时暂停。冷唤起自动出现在鼠标所在屏幕的右上角。</p>
+          </article>
+          <article class="feature-card">
+            <h3>即用即走，关掉即焚</h3>
+            <p>只在菜单栏静默常驻，冷启动不弹窗。关闭面板后立即停止监听与通信，内存中的输入历史瞬间清空。</p>
+          </article>
+          <article class="feature-card">
+            <h3>顺手的桌面交互</h3>
+            <p>拖拽面板快速左右晃动即可关闭，空白处右击直达设置；支持浅色 / 深色主题、三档字号、两种面板独立透明度与完整面板点击穿透。</p>
+          </article>
+          <article class="feature-card">
+            <h3>可选鼠须管实时联动</h3>
+            <p>无需「辅助功能」权限，通过纯内存盘插件同步真实上屏汉字与剩余编码；未安装鼠须管也能独立运行并还原双拼拼音。</p>
+          </article>
+          <article class="feature-card">
+            <h3>纯本地零联网</h3>
+            <p>只观察按键、不拦截、不改键、不读取任何应用输入框，不联网、不截屏，输入内容绝不写入磁盘。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="install-guide">
+      <div class="container">
+        <div class="section-head">
+          <h2>安装与首次打开说明</h2>
+          <p>鹤影采用开源免签名分发，未经过 Apple 开发者公证，按下方步骤即可放心使用。</p>
+        </div>
+
+        <div class="guide-grid">
+          <article class="guide-card">
+            <h3>1. 浏览器下载 DMG 后提示「无法验证开发者」</h3>
+            <p>推荐使用页面顶部的<strong>终端一键安装命令</strong>，可跳过隔离提示直接安装。如果通过浏览器下载 DMG 并拖入「应用程序」，首次打开被 Gatekeeper 拦截时，任选其一放行：</p>
+            <ol>
+              <li>打开 <strong>系统设置</strong> → <strong>隐私与安全性</strong> → 下拉至「安全性」一节 → 点击鹤影旁的「<strong>仍要打开</strong>」；</li>
+              <li>或在终端执行以下命令清除隔离属性后重新打开：
+                <pre class="mini-code"><code>xattr -cr /Applications/HeYing.app</code></pre>
+              </li>
+            </ol>
+          </article>
+
+          <article class="guide-card">
+            <h3>2. 首次启动授权「输入监控」</h3>
+            <p>鹤影只需系统「输入监控」权限即可在面板显示期间观察按键，不需要「辅助功能」或「录屏」权限。首次启动后按引导页点击授权，无需重启即可生效。</p>
+            <p class="guide-muted">如使用鼠须管（Squirrel），可在设置页「Rime」中一键安装内存盘联动插件并重新部署。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <p>鹤影 · HeYing — 纯本地 macOS 小鹤双拼练习助手</p>
+      <div class="footer-links">
+        <a href="https://github.com/honlnk/HeYing" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
+        <a href="https://github.com/honlnk/HeYing/releases" target="_blank" rel="noopener noreferrer">全部版本</a>
+        <a href="https://github.com/honlnk/HeYing/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
