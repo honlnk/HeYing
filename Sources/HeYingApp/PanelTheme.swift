@@ -92,4 +92,14 @@ struct PanelTheme {
     var keyBorder: Color {
         isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.12)
     }
+
+    /// 键面配色。文字都是实色，核心层已校验在普通与高亮键面上的对比度。
+    var keyFacePalette: KeyFacePalette {
+        KeyFacePalette.palette(isDark: isDark)
+    }
+
+    func keyFaceColor(_ role: KeyFaceLineRole, prominent: Bool) -> Color {
+        let color = keyFacePalette.color(for: role, prominent: prominent)
+        return Color(red: color.red, green: color.green, blue: color.blue)
+    }
 }

@@ -5,7 +5,10 @@ struct ParagraphCardsView: View {
     let cards: [PanelCardPresentation]
     let state: PanelState
     let inputSourceKind: InputSourceKind
+    let rimeBound: Bool
     let showsRimePlaceholder: Bool
+    /// 已绑定但暂不可用时，当前卡片第三栏行尾的极简提示。
+    let rimeRowHint: String?
     let theme: PanelTheme
 
     private var rowHeights: (keys: CGFloat, pinyin: CGFloat, text: CGFloat) {
@@ -23,7 +26,9 @@ struct ParagraphCardsView: View {
                             ForEach(cards) { card in
                                 ParagraphCardView(
                                     card: card,
+                                    rimeBound: rimeBound,
                                     showsRimePlaceholder: showsRimePlaceholder,
+                                    rimeRowHint: rimeRowHint,
                                     theme: theme,
                                     rowHeights: rowHeights
                                 )
@@ -77,9 +82,12 @@ struct ParagraphCardsView: View {
     }
 }
 
-private struct ParagraphCardView: View {
+struct ParagraphCardView: View {
     let card: PanelCardPresentation
+    /// 未绑定 Rime 时第三栏不渲染任何内容与占位，但行高保留，卡片不跳动。
+    let rimeBound: Bool
     let showsRimePlaceholder: Bool
+    let rimeRowHint: String?
     let theme: PanelTheme
     let rowHeights: (keys: CGFloat, pinyin: CGFloat, text: CGFloat)
 
@@ -97,11 +105,14 @@ private struct ParagraphCardView: View {
                 ForEach(columns) { column in
                     columnView(column)
                 }
+                if card.isCurrent, let rimeRowHint {
+                    rimeHint(rimeRowHint)
+                }
             }
         }
         .padding(.horizontal, 12 * theme.scale)
         .padding(.vertical, 11 * theme.scale)
-        .frame(minHeight: 108 * theme.scale, alignment: .topLeading)
+        .frame(minHeight: rimeBound ? 108 * theme.scale : nil, alignment: .topLeading)
         .background(background)
         .overlay(border)
         .shadow(
@@ -117,15 +128,33 @@ private struct ParagraphCardView: View {
     private var accessibilityText: String {
         let keys = columns.map(\.keys).joined(separator: " ")
         let pinyin = columns.map(\.pinyin).joined(separator: " ")
+        let prefix = "按键 \(keys)，拼音 \(pinyin)"
+        guard rimeBound else { return prefix }
         let text = columns.map(\.text).joined()
-        return "按键 \(keys)，拼音 \(pinyin)，上屏 \(text)"
+        return prefix + "，上屏 \(text)"
+    }
+
+    /// 已绑定但暂不可用：只在当前卡片的第三栏行尾给一句提示。
+    private func rimeHint(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4 * theme.scale) {
+            Spacer(minLength: 0)
+                .frame(height: rowHeights.keys + rowHeights.pinyin + 4 * theme.scale)
+            Text(text)
+                .font(.system(size: max(11, 11 * theme.scale)))
+                .foregroundStyle(theme.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+                .frame(height: rowHeights.text, alignment: .leading)
+        }
     }
 
     private var labelColumn: some View {
         VStack(alignment: .leading, spacing: 4 * theme.scale) {
             rowLabel("按键", color: theme.initialTint, height: rowHeights.keys)
             rowLabel("拼音", color: theme.finalTint, height: rowHeights.pinyin)
-            rowLabel("上屏", color: theme.textTertiary, height: rowHeights.text)
+            if rimeBound {
+                rowLabel("上屏", color: theme.textTertiary, height: rowHeights.text)
+            }
         }
         .padding(.trailing, 1)
     }
@@ -147,10 +176,12 @@ private struct ParagraphCardView: View {
                 .font(.system(size: 11.5 * theme.scale, weight: .medium, design: .monospaced))
                 .foregroundStyle(column.isInvalid ? theme.danger : theme.finalTint)
                 .frame(height: rowHeights.pinyin)
-            Text(textForColumn(column))
-                .font(.system(size: 16 * theme.scale, weight: .medium, design: .serif))
-                .foregroundStyle(column.text.isEmpty ? theme.textTertiary : theme.textPrimary)
-                .frame(height: rowHeights.text)
+            if rimeBound {
+                Text(textForColumn(column))
+                    .font(.system(size: 16 * theme.scale, weight: .medium, design: .serif))
+                    .foregroundStyle(column.text.isEmpty ? theme.textTertiary : theme.textPrimary)
+                    .frame(height: rowHeights.text)
+            }
         }
         .frame(width: width(for: column))
         .padding(.horizontal, 2)
@@ -161,6 +192,7 @@ private struct ParagraphCardView: View {
     }
 
     private func textForColumn(_ column: ParagraphColumn) -> String {
+        guard rimeBound else { return "" }
         if !column.text.isEmpty { return column.text }
         if column.isPending {
             if showsRimePlaceholder && card.isCurrent { return "—" }

@@ -1,20 +1,99 @@
 import HeYingCore
 import SwiftUI
 
+/// 统一面板窗口内容容器：按 `controller.panelLevel` 在键位面板与完整面板间切换，
+/// 保持同一窗口与同一份融合快照。
+struct PanelContainerView: View {
+    @ObservedObject var controller: AppController
+    @ObservedObject var settingsStore: SettingsStore
+    let onOpenSettings: () -> Void
+
+    @Environment(\.colorScheme) private var systemScheme
+
+    var body: some View {
+        let settings = settingsStore.settings
+        switch controller.panelLevel {
+        case .keymap:
+            let presentation = PanelPresentation(
+                snapshot: controller.snapshot,
+                settings: settings,
+                rimeStatus: controller.rimeStatus
+            )
+            let theme = PanelTheme(
+                theme: settings.theme,
+                systemScheme: systemScheme,
+                scale: CGFloat(settings.fontScale.factor)
+            )
+            KeymapPanelContent(
+                summary: KeymapSummaryPresentation(
+                    snapshot: controller.snapshot,
+                    rimeStatus: controller.rimeStatus
+                ),
+                emphasis: presentation.keyboardEmphasis,
+                highlights: controller.snapshot.highlights,
+                now: controller.snapshot.now,
+                fadeDuration: settings.keyFadeDuration,
+                theme: theme,
+                resumeHotkeyDisplay: settings.pauseHotkey?.displayString,
+                onResume: { controller.resumeMonitoring() },
+                onRequestPermission: { controller.requestInputMonitoringPermission() }
+            )
+        case .full:
+            PanelRootView(
+                controller: controller,
+                settingsStore: settingsStore,
+                onOpenSettings: onOpenSettings
+            )
+        }
+    }
+}
+
+/// 完整面板的窗口内容：把控制器与设置的变化转交给纯数据的 `PanelContent`。
 struct PanelRootView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var settingsStore: SettingsStore
     let onOpenSettings: () -> Void
 
     @Environment(\.colorScheme) private var systemScheme
-    @State private var hovering = false
 
     var body: some View {
         let settings = settingsStore.settings
-        let presentation = PanelPresentation(
+        PanelContent(
             snapshot: controller.snapshot,
+            rimeStatus: controller.rimeStatus,
             settings: settings,
-            rimeStatus: controller.rimeStatus
+            systemScheme: systemScheme,
+            onResume: { controller.resumeMonitoring() },
+            onRequestPermission: { controller.requestInputMonitoringPermission() },
+            onToggleHintMode: {
+                controller.setHintMode(settings.hintMode == .persistent ? .stutter : .persistent)
+            },
+            onTogglePause: { controller.togglePause() },
+            onOpenSettings: onOpenSettings
+        )
+    }
+}
+
+/// 完整面板的内容视图。只依赖传入的快照、设置与回调，不持有控制器，
+/// 便于离屏渲染与「行显隐不改变面板尺寸」这类几何断言。
+struct PanelContent: View {
+    let snapshot: FusionSnapshot
+    let rimeStatus: RimePluginStatus
+    let settings: AppSettings
+    let systemScheme: ColorScheme
+    let onResume: () -> Void
+    let onRequestPermission: () -> Void
+    let onToggleHintMode: () -> Void
+    let onTogglePause: () -> Void
+    let onOpenSettings: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let presentation = PanelPresentation(
+            snapshot: snapshot,
+            settings: settings,
+            rimeStatus: rimeStatus
         )
         let theme = PanelTheme(
             theme: settings.theme,
@@ -33,25 +112,25 @@ struct PanelRootView: View {
                     cards: presentation.cards,
                     state: presentation.state,
                     inputSourceKind: presentation.inputSourceKind,
+                    rimeBound: presentation.rimeBound,
                     showsRimePlaceholder: presentation.showsRimePlaceholder,
+                    rimeRowHint: presentation.rimeRowHint,
                     theme: theme
                 )
                 VirtualKeyboardView(
-                    highlights: controller.snapshot.highlights,
-                    now: controller.snapshot.now,
+                    highlights: snapshot.highlights,
+                    now: snapshot.now,
                     fadeDuration: settings.keyFadeDuration,
                     emphasis: presentation.keyboardEmphasis,
                     theme: theme
                 )
                 BottomBarView(
                     hintMode: settings.hintMode,
-                    isPaused: controller.snapshot.paused,
+                    isPaused: snapshot.paused,
                     hotkeyDisplay: settings.pauseHotkey?.displayString,
                     theme: theme,
-                    onToggleHintMode: {
-                        controller.setHintMode(settings.hintMode == .persistent ? .stutter : .persistent)
-                    },
-                    onTogglePause: { controller.togglePause() },
+                    onToggleHintMode: onToggleHintMode,
+                    onTogglePause: onTogglePause,
                     onOpenSettings: onOpenSettings
                 )
                 .opacity(showsBottomBar ? 1 : 0)
@@ -74,7 +153,10 @@ struct PanelRootView: View {
         .background(Color.clear)
         .onHover { hovering = $0 }
         .environment(\.colorScheme, theme.colorScheme)
-        .frame(minWidth: 760, minHeight: 520)
+        .frame(
+            minWidth: CGFloat(FullPanelLayout.minimumWidth),
+            minHeight: CGFloat(FullPanelLayout.minimumHeight(scale: Double(theme.scale)))
+        )
     }
 
     private func isSuppressed(_ state: PanelState) -> Bool {
@@ -121,7 +203,7 @@ struct PanelRootView: View {
                 message: "鹤影只读取按键用于本地显示，不拦截、不修改任何输入。授权后无需重启即可开始监听。",
                 buttonTitle: "去授权",
                 theme: theme,
-                action: { controller.requestInputMonitoringPermission() }
+                action: onRequestPermission
             )
         case .paused:
             overlayCard(
@@ -130,7 +212,7 @@ struct PanelRootView: View {
                 message: "输入历史已全部清空。点击下方按钮或按全局暂停快捷键即可恢复监听。",
                 buttonTitle: "恢复监听",
                 theme: theme,
-                action: { controller.resumeMonitoring() }
+                action: onResume
             )
         case .blacklisted:
             overlayCard(
