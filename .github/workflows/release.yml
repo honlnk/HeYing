@@ -27,7 +27,7 @@ permissions:
 jobs:
   release:
     name: Test, Build & Release macOS (arm64)
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
