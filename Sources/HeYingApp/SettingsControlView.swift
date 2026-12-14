@@ -43,22 +43,35 @@ struct ControlSettingsView: View {
                 }
             }
 
-            SettingsCard(title: "暂停监听快捷键", subtitle: "支持重新录制或清空；至少包含 Control、Option 或 Command。") {
-                HStack(spacing: 10) {
-                    HotkeyRecorderView(combo: settingsStore.settings.pauseHotkey) { combo in
-                        settingsStore.update { $0.pauseHotkey = combo }
-                    }
-                    Spacer()
-                    Button("恢复默认") {
-                        settingsStore.update { $0.pauseHotkey = .defaultPause }
-                    }
-                    .buttonStyle(.link)
-                }
-                if controller.hotkeyRegistrationFailed {
-                    Label("快捷键注册失败，可能已被其他应用占用。请重新录制一个组合。", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.red)
-                }
+            SettingsCard(
+                title: "面板全局快捷键",
+                subtitle: "两套快捷键各自独立；支持重新录制或清空，与暂停快捷键重复时双方均不生效。"
+            ) {
+                hotkeyRow(
+                    title: "键位面板快捷键",
+                    subtitle: "开关单行摘要与 26 键面板",
+                    action: .keymapPanel,
+                    combo: settingsStore.settings.keymapPanelHotkey,
+                    defaultCombo: .defaultKeymapPanel
+                )
+                Divider()
+                hotkeyRow(
+                    title: "完整面板快捷键",
+                    subtitle: "开关状态条、三栏历史与完整键盘",
+                    action: .fullPanel,
+                    combo: settingsStore.settings.fullPanelHotkey,
+                    defaultCombo: .defaultFullPanel
+                )
+            }
+
+            SettingsCard(title: "暂停监听快捷键", subtitle: "仅在面板显示时暂停/恢复采集；至少包含 Control、Option 或 Command。") {
+                hotkeyRow(
+                    title: "暂停监听",
+                    subtitle: nil,
+                    action: .pause,
+                    combo: settingsStore.settings.pauseHotkey,
+                    defaultCombo: .defaultPause
+                )
             }
 
             SettingsCard(title: "开机自启", subtitle: "使用 macOS 原生登录项，不写入额外启动脚本。") {
@@ -89,7 +102,7 @@ struct ControlSettingsView: View {
 
             SettingsCard(
                 title: "应用黑名单",
-                subtitle: "命中黑名单时副屏显示「此应用中不监听」，不记录任何按键。"
+                subtitle: "命中黑名单时面板显示「此应用中不监听」，不记录任何按键。"
             ) {
                 VStack(spacing: 8) {
                     ForEach(settingsStore.settings.blacklist, id: \.self) { bundleID in
@@ -115,6 +128,43 @@ struct ControlSettingsView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.red)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hotkeyRow(
+        title: String,
+        subtitle: String?,
+        action: HotkeyAction,
+        combo: KeyCombo?,
+        defaultCombo: KeyCombo
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                HotkeyRecorderView(combo: combo) { next in
+                    settingsStore.update { $0.setHotkey(next, for: action) }
+                }
+                Button("恢复默认") {
+                    settingsStore.update { $0.setHotkey(defaultCombo, for: action) }
+                }
+                .buttonStyle(.link)
+            }
+            if let failure = controller.hotkeyFailures[action] {
+                Label(failure.message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

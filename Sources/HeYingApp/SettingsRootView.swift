@@ -39,10 +39,23 @@ struct SettingsRootView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var settingsStore: SettingsStore
     @ObservedObject var launchAtLogin: LaunchAtLoginManager
-    let onMovePanel: () -> Void
     let onRestartOnboarding: () -> Void
 
-    @State private var selected: SettingsSection = .hint
+    @State private var selected: SettingsSection
+
+    init(
+        controller: AppController,
+        settingsStore: SettingsStore,
+        launchAtLogin: LaunchAtLoginManager,
+        initialSection: SettingsSection = .hint,
+        onRestartOnboarding: @escaping () -> Void
+    ) {
+        self.controller = controller
+        self.settingsStore = settingsStore
+        self.launchAtLogin = launchAtLogin
+        self.onRestartOnboarding = onRestartOnboarding
+        self._selected = State(initialValue: initialSection)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -128,9 +141,9 @@ struct SettingsRootView: View {
         case .display:
             SettingsPageHeader(title: "显示", subtitle: "调整主题、字号、历史段数与按键余晖。")
         case .window:
-            SettingsPageHeader(title: "窗口", subtitle: "指定副屏、置顶、透明度与点击穿透。")
+            SettingsPageHeader(title: "窗口", subtitle: "置顶、分面板透明度、冷唤起定位与点击穿透。")
         case .control:
-            SettingsPageHeader(title: "控制", subtitle: "全局暂停快捷键、开机自启与隐私黑名单。")
+            SettingsPageHeader(title: "控制", subtitle: "两套面板快捷键、暂停快捷键、开机自启与隐私黑名单。")
         case .rime:
             SettingsPageHeader(title: "Rime", subtitle: "接入鼠须管，同步编码与上屏文字。")
         case .about:
@@ -146,7 +159,7 @@ struct SettingsRootView: View {
         case .display:
             DisplaySettingsView(settingsStore: settingsStore)
         case .window:
-            WindowSettingsView(settingsStore: settingsStore, onMovePanel: onMovePanel)
+            WindowSettingsView(settingsStore: settingsStore)
         case .control:
             ControlSettingsView(
                 controller: controller,
@@ -206,8 +219,8 @@ private struct DisplaySettingsView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            SettingsCard(title: "外观", subtitle: "副屏窗口的配色与整体字号。") {
-                SettingsLabeledRow("主题") {
+            SettingsCard(title: "外观", subtitle: "两种面板共用的配色与整体字号。") {
+                SettingsLabeledRow("主题", subtitle: "两种面板共用") {
                     Picker("主题", selection: settingBinding(settingsStore, \.theme)) {
                         ForEach(AppTheme.allCases, id: \.self) { theme in
                             Text(theme.displayName).tag(theme)
@@ -218,7 +231,7 @@ private struct DisplaySettingsView: View {
                     .frame(width: 238)
                 }
                 Divider()
-                SettingsLabeledRow("字体大小") {
+                SettingsLabeledRow("字体大小", subtitle: "两种面板共用") {
                     Picker("字体大小", selection: settingBinding(settingsStore, \.fontScale)) {
                         ForEach(FontScale.allCases, id: \.self) { scale in
                             Text(scale.displayName).tag(scale)
@@ -230,8 +243,8 @@ private struct DisplaySettingsView: View {
                 }
             }
 
-            SettingsCard(title: "文本与按键", subtitle: "控制历史卡片保留数量与按键高亮余晖。") {
-                SettingsLabeledRow("历史段落保留", subtitle: "超出后最旧的一段自动滑出") {
+            SettingsCard(title: "文本与按键", subtitle: "控制完整面板的历史卡片与两种面板共用的按键余晖。") {
+                SettingsLabeledRow("历史段落保留（仅完整面板）", subtitle: "超出后最旧的一段自动滑出；键位面板单行摘要固定保留最近 3 段") {
                     Stepper(
                         value: settingBinding(settingsStore, \.historyLimit),
                         in: 1...10
@@ -244,7 +257,7 @@ private struct DisplaySettingsView: View {
                 Divider()
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("按键余晖")
+                        Text("按键余晖（两种面板共用）")
                             .font(.system(size: 12))
                         Text("松开按键后高亮平滑消退的时长")
                             .font(.system(size: 10))
@@ -262,7 +275,7 @@ private struct DisplaySettingsView: View {
                 }
                 Divider()
                 Toggle(
-                    "底部操作区自动隐藏",
+                    "底部操作区自动隐藏（仅完整面板）",
                     isOn: settingBinding(settingsStore, \.bottomBarAutoHide)
                 )
                 .font(.system(size: 12))
@@ -271,61 +284,61 @@ private struct DisplaySettingsView: View {
     }
 }
 
+enum WindowSettingsCopy {
+    static let clickThroughTitle = "点击穿透（仅完整面板）"
+    static let clickThroughExplanation = "开启后完整面板不再接收右击、拖拽与晃动；可通过全局快捷键或菜单栏关闭面板或关闭穿透。键位面板始终可交互。"
+}
+
 private struct WindowSettingsView: View {
     @ObservedObject var settingsStore: SettingsStore
-    let onMovePanel: () -> Void
-
-    @State private var screens: [DisplayOption] = DisplayCatalog.current()
 
     var body: some View {
         VStack(spacing: 14) {
-            SettingsCard(title: "副屏位置", subtitle: "默认优先非主显示器；移动窗口后会自动记忆位置与大小。") {
-                SettingsLabeledRow("目标显示器") {
-                    Picker("目标显示器", selection: settingBinding(settingsStore, \.targetDisplayID)) {
-                        Text("自动（优先副屏）").tag(Optional<UInt32>.none)
-                        ForEach(screens) { screen in
-                            Text(screen.isPrimary ? "\(screen.name)（主显示器）" : screen.name)
-                                .tag(Optional(screen.id))
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 250)
-                }
-                HStack {
-                    Button("将副屏窗口移回目标显示器") { onMovePanel() }
-                        .buttonStyle(.bordered)
-                    Spacer()
-                }
+            SettingsCard(title: "定位方式", subtitle: "冷唤起时自动出现在鼠标所在屏幕的右上角。") {
+                Text("面板不绑定固定显示器，也不保存跨启动坐标；拖动后的位置在本次连续显示与级别切换期间保留。")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            SettingsCard(title: "窗口行为", subtitle: "所有调节只影响副屏窗口，不改变主屏焦点。") {
-                Toggle("窗口置顶", isOn: settingBinding(settingsStore, \.alwaysOnTop))
+            SettingsCard(title: "窗口行为", subtitle: "调整只作用于鹤影面板，不改变主屏焦点。") {
+                Toggle("窗口置顶（两种面板共用）", isOn: settingBinding(settingsStore, \.alwaysOnTop))
                     .font(.system(size: 12))
                 Divider()
                 HStack(spacing: 12) {
-                    Text("整体不透明度")
+                    Text("键位面板不透明度")
                         .font(.system(size: 12))
                     Slider(
-                        value: settingBinding(settingsStore, \.opacity),
+                        value: settingBinding(settingsStore, \.keymapPanelOpacity),
                         in: 0.3...1.0
                     )
-                    Text("\(Int(settingsStore.settings.opacity * 100))%")
+                    Text("\(Int(settingsStore.settings.keymapPanelOpacity * 100))%")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 42, alignment: .trailing)
+                }
+                HStack(spacing: 12) {
+                    Text("完整面板不透明度")
+                        .font(.system(size: 12))
+                    Slider(
+                        value: settingBinding(settingsStore, \.fullPanelOpacity),
+                        in: 0.3...1.0
+                    )
+                    Text("\(Int(settingsStore.settings.fullPanelOpacity * 100))%")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .frame(width: 42, alignment: .trailing)
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Toggle("点击穿透", isOn: settingBinding(settingsStore, \.clickThrough))
+                    Toggle(WindowSettingsCopy.clickThroughTitle, isOn: settingBinding(settingsStore, \.clickThrough))
                         .font(.system(size: 12))
-                    Text("开启后副屏不再响应鼠标。请从菜单栏图标菜单关闭点击穿透。")
+                    Text(WindowSettingsCopy.clickThroughExplanation)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            screens = DisplayCatalog.current()
         }
     }
 }

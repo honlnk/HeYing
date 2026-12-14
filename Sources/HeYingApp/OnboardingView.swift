@@ -8,8 +8,6 @@ struct OnboardingView: View {
     let onFinished: () -> Void
 
     @State private var flow = OnboardingFlow()
-    @State private var selectedDisplayID: UInt32?
-    @State private var screens: [DisplayOption] = DisplayCatalog.current()
     @State private var rimeMessage: String?
     @State private var rimeMessageIsError = false
     @State private var finishError: String?
@@ -46,18 +44,6 @@ struct OnboardingView: View {
             }
         }
         .frame(minWidth: 680, minHeight: 500)
-        .onAppear {
-            if let current = settingsStore.settings.targetDisplayID,
-               DisplayCatalog.option(for: current) != nil {
-                selectedDisplayID = current
-            } else {
-                selectedDisplayID = DisplayCatalog.preferred()?.id
-            }
-            screens = DisplayCatalog.current()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
-            screens = DisplayCatalog.current()
-        }
     }
 
     // MARK: - Progress
@@ -106,8 +92,8 @@ struct OnboardingView: View {
             permissionStep
         case .rime:
             rimeStep
-        case .display:
-            displayStep
+        case .panels:
+            panelsStep
         }
     }
 
@@ -115,12 +101,12 @@ struct OnboardingView: View {
         onboardingCard(
             icon: "hand.raised.fill",
             title: "只观察，不记录",
-            subtitle: "鹤影是副屏上的练习助手，不接管、不修改你的输入。"
+            subtitle: "鹤影是按需唤起的双拼练习助手，不接管、不修改你的输入。"
         ) {
             VStack(alignment: .leading, spacing: 13) {
-                promiseRow(icon: "keyboard", title: "只读取按键与鼠标点击", detail: "用于实时高亮虚拟键盘和判断输入段结束，不拦截任何事件。")
-                promiseRow(icon: "memorychip", title: "输入内容只留在内存", detail: "按键、拼音、候选词与上屏文字不会写入磁盘，退出即消失。")
-                promiseRow(icon: "network.slash", title: "不联网、不截屏、不读输入框", detail: "鹤影不申请辅助功能权限，不访问网络，也不读取目标应用内容。")
+                promiseRow(icon: "keyboard", title: "只在面板可见时读取按键", detail: "用于实时高亮与双拼提示，不拦截任何输入；面板关闭后立即停止普通按键监听与 Rime 通信。")
+                promiseRow(icon: "memorychip", title: "输入内容只留在内存", detail: "按键、拼音、候选词与上屏文字不会写入磁盘，关闭面板、暂停或退出即清空。")
+                promiseRow(icon: "network.slash", title: "不联网、不截屏、不读输入框", detail: "不申请辅助功能权限，不访问网络，也不读取目标应用输入框；鼠标只在唤起面板时用于选择屏幕。")
                 promiseRow(icon: "internaldrive", title: "磁盘只保存设置", detail: "仅设置项与 Rime 配置备份会落盘；密码框输入由系统安全机制自动屏蔽。")
             }
         }
@@ -226,67 +212,29 @@ struct OnboardingView: View {
         }
     }
 
-    private var displayStep: some View {
+    private var panelsStep: some View {
         onboardingCard(
-            icon: "display.2",
-            title: "选择副屏",
-            subtitle: "鹤影默认优先显示在非主显示器，也可以随时拖动窗口或从设置修改。"
+            icon: "macwindow.on.rectangle",
+            title: "两种面板与两套快捷键",
+            subtitle: "按需唤起在鼠标所在屏幕的右上角；关闭即停止采集并清空历史，切换面板不会中断。"
         ) {
-            VStack(alignment: .leading, spacing: 9) {
-                if screens.isEmpty {
-                    Text("未检测到可用显示器。鹤影会使用系统主屏幕。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(screens) { screen in
-                        Button {
-                            selectedDisplayID = screen.id
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: screen.isPrimary ? "display" : "display.2")
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundStyle(selectedDisplayID == screen.id ? Color.accentColor : .secondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(screen.name)
-                                        .font(.system(size: 12, weight: .medium))
-                                    Text(screen.subtitle)
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if !screen.isPrimary {
-                                    Text("推荐")
-                                        .font(.system(size: 8.5, weight: .bold))
-                                        .foregroundStyle(Color.accentColor)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                                }
-                                Image(systemName: selectedDisplayID == screen.id ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(selectedDisplayID == screen.id ? Color.accentColor : Color.secondary.opacity(0.6))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .fill(selectedDisplayID == screen.id
-                                        ? Color.accentColor.opacity(0.09)
-                                        : Color(nsColor: .controlBackgroundColor))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                    .strokeBorder(
-                                        selectedDisplayID == screen.id ? Color.accentColor.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.5),
-                                        lineWidth: 0.8
-                                    )
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("完成后鹤影开始监听，可在菜单栏图标中随时暂停或隐藏副屏。")
+            VStack(alignment: .leading, spacing: 11) {
+                promiseRow(
+                    icon: "keyboard",
+                    title: "键位面板（\(settingsStore.settings.keymapPanelHotkey?.displayString ?? "未设置")）",
+                    detail: "顶部单行摘要 + 26 个字母键，轻量随行。支持右击打开设置、拖拽与晃动关闭，始终可交互。"
+                )
+                promiseRow(
+                    icon: "macwindow",
+                    title: "完整面板（\(settingsStore.settings.fullPanelHotkey?.displayString ?? "未设置")）",
+                    detail: "包含状态条、三栏历史卡片、完整键盘与底部操作区，支持调整窗口大小与点击穿透。"
+                )
+                promiseRow(
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "面板切换与关闭清理",
+                    detail: "面板显示时按另一套快捷键直接切换，不中断采集；再按同级快捷键、晃动、菜单栏或面板聚焦按 Esc 关闭并清空输入历史。"
+                )
+                Text("完成后将首次展示键位面板。以后可随时用两套快捷键或菜单栏图标开关面板。")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .padding(.top, 3)
@@ -350,7 +298,6 @@ struct OnboardingView: View {
         }
         finishError = nil
         settingsStore.update {
-            $0.targetDisplayID = selectedDisplayID
             $0.hasCompletedOnboarding = true
         }
         onFinished()

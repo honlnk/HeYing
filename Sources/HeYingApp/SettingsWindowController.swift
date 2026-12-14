@@ -5,19 +5,18 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let controller: AppController
-    private let panel: PanelWindowController
     private let launchAtLogin: LaunchAtLoginManager
     private let onRestartOnboarding: () -> Void
     private var window: NSWindow?
 
+    var windowForTesting: NSWindow? { window }
+
     init(
         controller: AppController,
-        panel: PanelWindowController,
         launchAtLogin: LaunchAtLoginManager,
         onRestartOnboarding: @escaping () -> Void
     ) {
         self.controller = controller
-        self.panel = panel
         self.launchAtLogin = launchAtLogin
         self.onRestartOnboarding = onRestartOnboarding
         super.init()
@@ -56,10 +55,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             controller: controller,
             settingsStore: controller.settingsStore,
             launchAtLogin: launchAtLogin,
-            onMovePanel: { [weak self] in
-                self?.panel.show()
-                self?.panel.moveToPreferredDisplay()
-            },
             onRestartOnboarding: onRestartOnboarding
         )
         window.contentView = NSHostingView(rootView: root)

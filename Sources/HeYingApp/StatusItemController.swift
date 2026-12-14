@@ -5,7 +5,6 @@ import HeYingCore
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
     private let controller: AppController
-    private let panel: PanelWindowController
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
     private var cancellables: Set<AnyCancellable> = []
@@ -14,9 +13,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     var onRestartOnboarding: (() -> Void)?
     var onQuit: (() -> Void)?
 
-    init(controller: AppController, panel: PanelWindowController) {
+    init(controller: AppController) {
         self.controller = controller
-        self.panel = panel
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
 
@@ -181,10 +179,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    func populatedMenuForTesting() -> NSMenu {
+        menuNeedsUpdate(menu)
+        return menu
+    }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
 
         let snapshot = controller.snapshot
+        let settings = controller.settingsStore.settings
         let summary = NSMenuItem(
             title: "\(statusTitle(snapshot)) · \(controller.rimeStatus.displayName)",
             action: nil,
@@ -194,10 +198,21 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(summary)
         menu.addItem(.separator())
 
-        let hotkey = controller.settingsStore.settings.pauseHotkey?.displayString
+        let keymapHotkey = settings.keymapPanelHotkey?.displayString
+        let keymapTitle = (controller.panelVisible && controller.panelLevel == .keymap ? "关闭键位面板" : "显示键位面板")
+            + (keymapHotkey.map { "（\($0)）" } ?? "")
+        menu.addItem(item(keymapTitle, action: #selector(toggleKeymapPanel)))
+
+        let fullHotkey = settings.fullPanelHotkey?.displayString
+        let fullTitle = (controller.panelVisible && controller.panelLevel == .full ? "关闭完整面板" : "显示完整面板")
+            + (fullHotkey.map { "（\($0)）" } ?? "")
+        menu.addItem(item(fullTitle, action: #selector(toggleFullPanel)))
+        menu.addItem(.separator())
+
+        let pauseHotkey = settings.pauseHotkey?.displayString
         let pauseTitle = snapshot.paused
-            ? "恢复监听\(hotkey.map { "（\($0)）" } ?? "")"
-            : "暂停监听\(hotkey.map { "（\($0)）" } ?? "")"
+            ? "恢复监听\(pauseHotkey.map { "（\($0)）" } ?? "")"
+            : "暂停监听\(pauseHotkey.map { "（\($0)）" } ?? "")"
         menu.addItem(item(pauseTitle, action: #selector(togglePause)))
 
         let hintItem = NSMenuItem(title: "提示模式", action: nil, keyEquivalent: "")
@@ -205,19 +220,23 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         for mode in HintMode.allCases {
             let modeItem = item(mode.displayName, action: #selector(setHintMode(_:)))
             modeItem.representedObject = mode.rawValue
-            modeItem.state = controller.settingsStore.settings.hintMode == mode ? .on : .off
+            modeItem.state = settings.hintMode == mode ? .on : .off
             hintMenu.addItem(modeItem)
         }
         hintItem.submenu = hintMenu
         menu.addItem(hintItem)
-
-        let clickThroughItem = item("点击穿透", action: #selector(toggleClickThrough))
-        clickThroughItem.state = controller.settingsStore.settings.clickThrough ? .on : .off
-        menu.addItem(clickThroughItem)
         menu.addItem(.separator())
 
-        menu.addItem(item(panel.isVisible ? "隐藏副屏窗口" : "显示副屏窗口", action: #selector(togglePanel)))
-        menu.addItem(item("将窗口移回副屏", action: #selector(movePanel)))
+        let clickThroughExplanation = "开启后完整面板不可右击、拖拽或晃动；可通过全局快捷键或菜单栏恢复（键位面板始终可交互）"
+        let clickThroughItem = item("完整面板点击穿透", action: #selector(toggleClickThrough))
+        clickThroughItem.state = settings.clickThrough ? .on : .off
+        clickThroughItem.toolTip = clickThroughExplanation
+        menu.addItem(clickThroughItem)
+
+        let clickThroughNote = NSMenuItem(title: "  \(clickThroughExplanation)", action: nil, keyEquivalent: "")
+        clickThroughNote.isEnabled = false
+        menu.addItem(clickThroughNote)
+        menu.addItem(.separator())
 
         let settingsItem = item("打开设置…", action: #selector(openSettings))
         settingsItem.keyEquivalent = ","
@@ -252,13 +271,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         controller.settingsStore.update { $0.clickThrough.toggle() }
     }
 
-    @objc private func togglePanel() {
-        panel.toggleVisibility()
+    @objc private func toggleKeymapPanel() {
+        controller.togglePanel(.keymap)
     }
 
-    @objc private func movePanel() {
-        panel.show()
-        panel.moveToPreferredDisplay()
+    @objc private func toggleFullPanel() {
+        controller.togglePanel(.full)
     }
 
     @objc private func openSettings() {

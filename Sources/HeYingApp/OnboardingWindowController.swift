@@ -5,12 +5,10 @@ import SwiftUI
 @MainActor
 final class OnboardingWindowController: NSObject, NSWindowDelegate {
     private let controller: AppController
-    private let panel: PanelWindowController
     private var window: NSWindow?
 
-    init(controller: AppController, panel: PanelWindowController) {
+    init(controller: AppController) {
         self.controller = controller
-        self.panel = panel
         super.init()
     }
 
@@ -45,8 +43,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
             controller: controller,
             settingsStore: controller.settingsStore,
             onFinished: { [weak self] in
-                self?.panel.show()
-                self?.panel.moveToPreferredDisplay()
+                self?.controller.showPanel(.keymap)
                 self?.close()
             }
         )

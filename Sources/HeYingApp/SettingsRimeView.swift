@@ -146,7 +146,7 @@ struct AboutSettingsView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            SettingsCard(title: "鹤影", subtitle: "小鹤双拼实时练习副屏助手 · 仅菜单栏常驻") {
+            SettingsCard(title: "鹤影", subtitle: "小鹤双拼按需唤起练习助手 · 仅菜单栏常驻") {
                 HStack(spacing: 13) {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable()
@@ -166,16 +166,16 @@ struct AboutSettingsView: View {
             }
 
             SettingsCard(title: "读取与保存边界", subtitle: "全部数据只在本机内存中流转。") {
-                privacyRow(icon: "keyboard", title: "会读取", detail: "键盘按键、鼠标点击、前台应用、输入源与 Rime 事件。")
+                privacyRow(icon: "keyboard", title: "会读取", detail: "面板显示期间读取键盘按键、鼠标点击、前台应用、输入源与 Rime 事件；鼠标位置仅在唤起时用于选择所在屏幕，关闭面板后停止普通按键监听与 Rime 通信。")
                 Divider()
-                privacyRow(icon: "internaldrive", title: "会保存", detail: "仅保存设置项、Rime 配置备份与内存盘挂载目录结构。")
+                privacyRow(icon: "internaldrive", title: "会保存", detail: "仅保存偏好设置、Rime 配置备份与内存盘挂载目录结构。")
                 Divider()
                 privacyRow(icon: "eye.slash", title: "绝不保存", detail: "按键、拼音、候选词与上屏文字不写入任何磁盘文件。")
                 Divider()
                 privacyRow(icon: "network.slash", title: "不联网", detail: "应用包不含网络客户端代码，不声明网络权限，不做遥测或更新检查。")
             }
 
-            SettingsCard(title: "首次引导", subtitle: "可随时重新查看权限、Rime 接入与副屏选择步骤。") {
+            SettingsCard(title: "首次引导", subtitle: "可随时重新查看权限、Rime 接入与两种面板快捷键说明。") {
                 Button("重新进入首次引导") { onRestartOnboarding() }
                     .buttonStyle(.bordered)
             }
