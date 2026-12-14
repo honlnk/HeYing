@@ -14,29 +14,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         let controller = AppController()
         self.controller = controller
-        controller.start()
 
         let panel = PanelWindowController(controller: controller)
         panelController = panel
-        panel.show()
 
         let settingsWindow = SettingsWindowController(
             controller: controller,
-            panel: panel,
             launchAtLogin: launchAtLogin,
             onRestartOnboarding: { [weak self] in self?.showOnboarding() }
         )
         settingsWindowController = settingsWindow
+        controller.onOpenSettings = { [weak self] in self?.openSettings() }
         panel.onOpenSettings = { [weak self] in self?.openSettings() }
 
-        let onboarding = OnboardingWindowController(controller: controller, panel: panel)
+        let onboarding = OnboardingWindowController(controller: controller)
         onboardingWindowController = onboarding
 
-        let statusItem = StatusItemController(controller: controller, panel: panel)
+        let statusItem = StatusItemController(controller: controller)
         statusItem.onOpenSettings = { [weak self] in self?.openSettings() }
         statusItem.onRestartOnboarding = { [weak self] in self?.showOnboarding() }
         statusItem.onQuit = { NSApp.terminate(nil) }
         statusItemController = statusItem
+
+        controller.start()
 
         if !controller.settingsStore.settings.hasCompletedOnboarding {
             onboarding.show()

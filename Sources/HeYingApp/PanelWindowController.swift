@@ -3,29 +3,58 @@ import Combine
 import HeYingCore
 import SwiftUI
 
+struct PanelScreenEnvironment {
+    var screens: () -> [ScreenGeometry]
+    var mouseLocation: () -> PanelPoint
+    var mainScreen: () -> ScreenGeometry?
+
+    static let live = PanelScreenEnvironment(
+        screens: { NSScreen.screens.map(ScreenGeometry.init(screen:)) },
+        mouseLocation: {
+            let point = NSEvent.mouseLocation
+            return PanelPoint(x: point.x, y: point.y)
+        },
+        mainScreen: { (NSScreen.main ?? NSScreen.screens.first).map(ScreenGeometry.init(screen:)) }
+    )
+}
+
 @MainActor
 final class PanelWindowController: NSObject, NSWindowDelegate {
     private let controller: AppController
     private let settingsStore: SettingsStore
+    private let screenEnvironment: PanelScreenEnvironment
+    private let nowProvider: () -> TimeInterval
     private var panel: HeYingPanel?
     private var cancellables: Set<AnyCancellable> = []
     private var screenObserver: NSObjectProtocol?
     private var saveTask: Task<Void, Never>?
+
+    private var shakeDetector = ShakeCloseDetector()
+    private var isTrackingMouseDrag = false
+    private var applyingFrameUpdate = false
     private var applyingSettings = false
-    private var lastTargetDisplayID: UInt32?
-    /// 目标显示器曾经掉线；重新接入时自动把面板送回目标屏。
-    private var targetDisplayWasUnavailable = false
+    private var lastFontScale: FontScale
+    private(set) var currentLevel: PanelLevel
+    private(set) var hasUserDragged = false
 
     var onOpenSettings: (() -> Void)?
 
-    private static let defaultSize = NSSize(width: 980, height: 640)
-    private static let minimumSize = NSSize(width: 760, height: 520)
-    private static let screenMargin: CGFloat = 24
-
-    init(controller: AppController) {
+    init(
+        controller: AppController,
+        screenEnvironment: PanelScreenEnvironment = .live,
+        nowProvider: @escaping () -> TimeInterval = { HeYingClock.now }
+    ) {
         self.controller = controller
         self.settingsStore = controller.settingsStore
+        self.screenEnvironment = screenEnvironment
+        self.nowProvider = nowProvider
+        self.currentLevel = controller.panelLevel
+        self.lastFontScale = controller.settingsStore.settings.fontScale
         super.init()
+
+        controller.onPanelTransition = { [weak self] transition in
+            self?.handlePanelTransition(transition)
+        }
         observeSettings()
         observeScreens()
     }
@@ -37,43 +66,174 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    func show() {
+    var isVisible: Bool {
+        (panel?.isVisible ?? false) && controller.panelVisible
+    }
+
+    var panelFrame: NSRect? { panel?.frame }
+    var panelAlphaValue: CGFloat? { panel?.alphaValue }
+    var panelIgnoresMouseEvents: Bool? { panel?.ignoresMouseEvents }
+    var panelAllowsResize: Bool? { panel?.styleMask.contains(.resizable) }
+    var windowIdentity: ObjectIdentifier? { panel.map(ObjectIdentifier.init) }
+
+    /// 同步一次启动恢复时的可见性（若 `AppController.start()` 先于控制器创建时调用）。
+    func syncInitialVisibility() {
+        guard controller.panelVisible, !(panel?.isVisible ?? false) else { return }
+        handlePanelTransition(.open(controller.panelLevel))
+    }
+
+    /// 供测试创建真实窗口与内容视图但不显示到屏幕上。
+    func buildPanelForTesting() {
         ensurePanel()
+    }
+
+    /// 供测试模拟用户拖拽窗口后的位置变化。
+    func simulateUserDragForTesting(to origin: NSPoint) {
         guard let panel else { return }
-        restorePositionIfNeeded()
-        panel.orderFrontRegardless()
+        panel.setFrameOrigin(origin)
+        hasUserDragged = true
     }
 
     func hide() {
+        saveTask?.cancel()
+        hasUserDragged = false
+        isTrackingMouseDrag = false
+        shakeDetector.reset()
         panel?.orderOut(nil)
     }
 
-    func toggleVisibility() {
-        guard let panel else {
-            show()
-            return
-        }
-        if panel.isVisible {
-            panel.orderOut(nil)
-        } else {
-            show()
+    /// 供测试驱动确定性拖拽与晃动序列。
+    func beginDragForTesting(x: Double, at timestamp: TimeInterval) {
+        handleDragBegan(x: x, at: timestamp)
+    }
+
+    func dragMoveForTesting(x: Double, at timestamp: TimeInterval) {
+        handleDragSample(x: x, at: timestamp)
+    }
+
+    func endDragForTesting() {
+        handleDragEnded()
+    }
+
+    func sendPanelEventForTesting(_ event: NSEvent) {
+        panel?.sendEvent(event)
+    }
+
+    @discardableResult
+    func handleEscapeKeyForTesting(_ event: NSEvent, requireKeyWindow: Bool) -> Bool {
+        panel?.handleEscapeKeyDown(event, requireKeyWindow: requireKeyWindow) ?? false
+    }
+
+    func triggerRightClickForTesting(at windowPoint: NSPoint) {
+        guard let panel, !panel.ignoresMouseEvents else { return }
+        if !panel.isControlArea(at: windowPoint) {
+            openSettingsFromPanel()
         }
     }
 
-    var isVisible: Bool { panel?.isVisible ?? false }
+    private func openSettingsFromPanel() {
+        if let onOpenSettings {
+            onOpenSettings()
+        } else {
+            controller.openSettingsFromPanel()
+        }
+    }
 
-    /// 菜单栏或设置页要求主窗口回到目标显示器时调用。
-    func moveToPreferredDisplay() {
+    private func handleDragBegan(x: Double, at timestamp: TimeInterval) {
+        isTrackingMouseDrag = true
+        shakeDetector.beginDrag(x: x, at: timestamp)
+    }
+
+    private func handleDragSample(x: Double, at timestamp: TimeInterval) {
+        guard isTrackingMouseDrag, let panel, panel.isVisible else { return }
+        if shakeDetector.updateDrag(x: x, at: timestamp) {
+            isTrackingMouseDrag = false
+            controller.closePanelAndStopCollection()
+        }
+    }
+
+    private func handleDragEnded() {
+        isTrackingMouseDrag = false
+        shakeDetector.endDrag()
+    }
+
+    // MARK: - Transitions
+
+    private func handlePanelTransition(_ transition: AppController.PanelTransition) {
+        switch transition {
+        case .open(let level):
+            openPanel(level: level)
+        case .switchLevel(let level):
+            switchToLevel(level)
+        case .close:
+            hide()
+        }
+    }
+
+    private func openPanel(level: PanelLevel) {
+        currentLevel = level
+        hasUserDragged = false
+        isTrackingMouseDrag = false
+        shakeDetector.reset()
+        ensurePanel()
         guard let panel else { return }
-        placeOnPreferredScreen(panel)
+
+        let settings = settingsStore.settings
+        lastFontScale = settings.fontScale
+        if let frame = coldOpenFrame(for: level, settings: settings) {
+            applyFrame(frame, to: panel, level: level, settings: settings, orderFront: true)
+        } else {
+            applyWindowStyle(to: panel, level: level, settings: settings, targetSize: nil)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func switchToLevel(_ level: PanelLevel) {
+        currentLevel = level
+        isTrackingMouseDrag = false
+        shakeDetector.reset()
+        ensurePanel()
+        guard let panel else { return }
+
+        let settings = settingsStore.settings
+        lastFontScale = settings.fontScale
+        let screens = screenEnvironment.screens()
+        let currentRect = PanelRect(panel.frame)
+        let targetScreen = PanelPlacement.screenContainingPanel(currentRect, screens: screens)
+            ?? PanelPlacement.screenContainingMouse(screenEnvironment.mouseLocation(), screens: screens)
+            ?? screenEnvironment.mainScreen()
+            ?? screens.first
+
+        if let targetScreen {
+            let nextFrame = PanelPlacement.relocatedFrame(
+                currentFrame: currentRect,
+                to: level,
+                scale: settings.fontScale.factor,
+                savedFullSize: settings.fullPanelSize,
+                on: targetScreen,
+                hasUserDragged: hasUserDragged
+            )
+            applyFrame(nextFrame, to: panel, level: level, settings: settings)
+        } else {
+            applyWindowStyle(to: panel, level: level, settings: settings, targetSize: nil)
+        }
+        if !panel.isVisible {
+            panel.orderFrontRegardless()
+        }
     }
 
     // MARK: - Panel lifecycle
 
     private func ensurePanel() {
         guard panel == nil else { return }
+        let initialScale = settingsStore.settings.fontScale.factor
+        let initialSize = PanelPlacement.desiredSize(
+            for: currentLevel,
+            scale: initialScale,
+            savedFullSize: settingsStore.settings.fullPanelSize
+        )
         let panel = HeYingPanel(
-            contentRect: NSRect(origin: .zero, size: Self.defaultSize),
+            contentRect: NSRect(origin: .zero, size: NSSize(width: initialSize.width, height: initialSize.height)),
             styleMask: [.borderless, .nonactivatingPanel, .resizable],
             backing: .buffered,
             defer: false
@@ -90,116 +250,138 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
         panel.animationBehavior = .utilityWindow
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.isReleasedWhenClosed = false
-        panel.minSize = Self.minimumSize
         panel.delegate = self
+        panel.onRightClick = { [weak self] in
+            self?.openSettingsFromPanel()
+        }
+        panel.onEscapeClose = { [weak self] in
+            self?.controller.closePanelAndStopCollection()
+        }
+        panel.onDragBegan = { [weak self] x, timestamp in
+            self?.handleDragBegan(x: x, at: timestamp)
+        }
+        panel.onDragEnded = { [weak self] in
+            self?.handleDragEnded()
+        }
 
-        let rootView = PanelRootView(
+        let containerView = PanelContainerView(
             controller: controller,
             settingsStore: settingsStore,
-            onOpenSettings: { [weak self] in self?.onOpenSettings?() }
+            onOpenSettings: { [weak self] in
+                self?.openSettingsFromPanel()
+            }
         )
-        panel.contentView = NSHostingView(rootView: rootView)
+        let hostingView = NSHostingView(rootView: containerView)
+        // 由 PanelWindowController 显式控制两种级别的 minSize / maxSize，
+        // 避免从完整面板切回键位面板时旧的 SwiftUI minWidth 约束把窗口卡住。
+        hostingView.sizingOptions = []
+        panel.contentView = hostingView
 
         self.panel = panel
-        applyWindowSettings()
+        applyWindowStyle(to: panel, level: currentLevel, settings: settingsStore.settings, targetSize: nil)
     }
 
-    private func restorePositionIfNeeded() {
-        guard let panel else { return }
-        let settings = settingsStore.settings
-        if let saved = settings.windowFrame {
-            let frame = NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height)
-            if isUsable(frame: frame) {
-                panel.setFrame(clampedSize(frame, on: screen(containing: frame)), display: false)
-                lastTargetDisplayID = settings.targetDisplayID
-                targetDisplayWasUnavailable = !isTargetDisplayAvailable()
-                return
-            }
+    private func coldOpenFrame(for level: PanelLevel, settings: AppSettings) -> PanelRect? {
+        let screens = screenEnvironment.screens()
+        guard let screen = PanelPlacement.screenContainingMouse(
+            screenEnvironment.mouseLocation(),
+            screens: screens
+        ) ?? screenEnvironment.mainScreen() else {
+            return nil
         }
-        placeOnPreferredScreen(panel)
-        lastTargetDisplayID = settings.targetDisplayID
-        targetDisplayWasUnavailable = !isTargetDisplayAvailable()
+        return PanelPlacement.coldOpenFrame(
+            level: level,
+            scale: settings.fontScale.factor,
+            savedFullSize: settings.fullPanelSize,
+            on: screen
+        )
+    }
+
+    private func applyFrame(
+        _ rect: PanelRect,
+        to panel: HeYingPanel,
+        level: PanelLevel,
+        settings: AppSettings,
+        orderFront: Bool = false
+    ) {
+        applyingFrameUpdate = true
+        panel.bypassFrameConstraint = true
+        defer {
+            panel.bypassFrameConstraint = false
+            applyingFrameUpdate = false
+        }
+
+        let targetSize = NSSize(width: rect.width, height: rect.height)
+        applyWindowStyle(to: panel, level: level, settings: settings, targetSize: targetSize)
+        panel.setFrame(rect.nsRect, display: true)
+        if orderFront {
+            panel.orderFrontRegardless()
+        }
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    private func applyWindowStyle(
+        to panel: HeYingPanel,
+        level: PanelLevel,
+        settings: AppSettings,
+        targetSize: NSSize?
+    ) {
+        applyingSettings = true
+        defer { applyingSettings = false }
+
+        panel.alphaValue = CGFloat(settings.opacity(for: level))
+        panel.level = settings.alwaysOnTop ? .floating : .normal
+        // 点击穿透仅完整面板有效；键位面板始终可交互。
+        panel.ignoresMouseEvents = (level == .full) ? settings.clickThrough : false
+
+        let minLogical = PanelPlacement.minimumSize(for: level, scale: settings.fontScale.factor)
+        let effectiveMin = NSSize(
+            width: min(CGFloat(minLogical.width), targetSize?.width ?? CGFloat(minLogical.width)),
+            height: min(CGFloat(minLogical.height), targetSize?.height ?? CGFloat(minLogical.height))
+        )
+
+        switch level {
+        case .keymap:
+            if panel.styleMask.contains(.resizable) {
+                panel.styleMask.remove(.resizable)
+            }
+            let fixed = targetSize ?? NSSize(width: minLogical.width, height: minLogical.height)
+            panel.minSize = fixed
+            panel.maxSize = fixed
+        case .full:
+            if !panel.styleMask.contains(.resizable) {
+                panel.styleMask.insert(.resizable)
+            }
+            panel.minSize = effectiveMin
+            panel.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        }
     }
 
     private func applyWindowSettings() {
         guard let panel else { return }
-        applyingSettings = true
-        defer { applyingSettings = false }
-
         let settings = settingsStore.settings
-        panel.alphaValue = CGFloat(settings.opacity)
-        panel.level = settings.alwaysOnTop ? .floating : .normal
-        panel.ignoresMouseEvents = settings.clickThrough
+        let scaleChanged = settings.fontScale != lastFontScale
+        lastFontScale = settings.fontScale
 
-        let desiredTarget = settings.targetDisplayID
-        if desiredTarget != lastTargetDisplayID {
-            placeOnPreferredScreen(panel)
-            lastTargetDisplayID = desiredTarget
-            targetDisplayWasUnavailable = !isTargetDisplayAvailable()
-        } else if !isUsable(frame: panel.frame) {
-            placeOnPreferredScreen(panel)
-            lastTargetDisplayID = desiredTarget
-            targetDisplayWasUnavailable = !isTargetDisplayAvailable()
+        if scaleChanged && panel.isVisible {
+            let screens = screenEnvironment.screens()
+            let currentRect = PanelRect(panel.frame)
+            if let screen = PanelPlacement.screenContainingPanel(currentRect, screens: screens)
+                ?? PanelPlacement.screenContainingMouse(screenEnvironment.mouseLocation(), screens: screens)
+                ?? screenEnvironment.mainScreen() {
+                let nextFrame = PanelPlacement.relocatedFrame(
+                    currentFrame: currentRect,
+                    to: currentLevel,
+                    scale: settings.fontScale.factor,
+                    savedFullSize: settings.fullPanelSize,
+                    on: screen,
+                    hasUserDragged: hasUserDragged
+                )
+                applyFrame(nextFrame, to: panel, level: currentLevel, settings: settings)
+                return
+            }
         }
-    }
-
-    // MARK: - Geometry
-
-    private func placeOnPreferredScreen(_ panel: NSPanel) {
-        guard let screen = preferredScreen() else { return }
-        let visible = screen.visibleFrame
-        let current = panel.frame.size
-        let proposed = NSSize(
-            width: max(Self.minimumSize.width, current.width > 0 ? current.width : Self.defaultSize.width),
-            height: max(Self.minimumSize.height, current.height > 0 ? current.height : Self.defaultSize.height)
-        )
-        let size = NSSize(
-            width: min(proposed.width, max(Self.minimumSize.width, visible.width - Self.screenMargin * 2)),
-            height: min(proposed.height, max(Self.minimumSize.height, visible.height - Self.screenMargin * 2))
-        )
-        let origin = NSPoint(
-            x: visible.maxX - size.width - Self.screenMargin,
-            y: visible.maxY - size.height - Self.screenMargin
-        )
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
-    }
-
-    private func clampedSize(_ frame: NSRect, on screen: NSScreen?) -> NSRect {
-        guard let screen else { return frame }
-        let visible = screen.visibleFrame
-        let width = min(max(Self.minimumSize.width, frame.width), max(Self.minimumSize.width, visible.width - Self.screenMargin * 2))
-        let height = min(max(Self.minimumSize.height, frame.height), max(Self.minimumSize.height, visible.height - Self.screenMargin * 2))
-        return NSRect(x: frame.origin.x, y: frame.origin.y, width: width, height: height)
-    }
-
-    private func preferredScreen() -> NSScreen? {
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else { return nil }
-        if let target = settingsStore.settings.targetDisplayID,
-           let matched = screens.first(where: { displayID(for: $0) == target }) {
-            return matched
-        }
-        // 默认优先非主显示器，单屏时使用唯一屏幕。
-        return screens.count > 1 ? screens[1] : screens[0]
-    }
-
-    private func screen(containing frame: NSRect) -> NSScreen? {
-        NSScreen.screens.max { lhs, rhs in
-            lhs.visibleFrame.intersection(frame).area < rhs.visibleFrame.intersection(frame).area
-        }
-    }
-
-    private func displayID(for screen: NSScreen) -> UInt32? {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        return (screen.deviceDescription[key] as? NSNumber)?.uint32Value
-    }
-
-    private func isUsable(frame: NSRect) -> Bool {
-        guard frame.width >= 200, frame.height >= 160 else { return false }
-        return NSScreen.screens.contains { screen in
-            let intersection = screen.visibleFrame.intersection(frame)
-            return !intersection.isNull && intersection.width >= 160 && intersection.height >= 120
-        }
+        applyWindowStyle(to: panel, level: currentLevel, settings: settings, targetSize: nil)
     }
 
     // MARK: - Persistence / notifications
@@ -228,39 +410,44 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func handleScreenChange() {
-        guard let panel else { return }
-        let targetAvailable = isTargetDisplayAvailable()
-        if !targetAvailable {
-            targetDisplayWasUnavailable = true
-        } else if targetDisplayWasUnavailable {
-            // 目标显示器重新接入：即使面板 frame 仍“可用”，也主动送回目标屏。
-            placeOnPreferredScreen(panel)
-            targetDisplayWasUnavailable = false
-        } else if !isUsable(frame: panel.frame) {
-            placeOnPreferredScreen(panel)
+    /// 显示器热插拔后只确保可见面板处于可用屏幕，不恢复旧固定副屏策略。
+    func handleScreenChange() {
+        guard let panel, panel.isVisible else { return }
+        let settings = settingsStore.settings
+        let screens = screenEnvironment.screens()
+        let currentRect = PanelRect(panel.frame)
+        let fallback = PanelPlacement.screenContainingMouse(screenEnvironment.mouseLocation(), screens: screens)
+            ?? screenEnvironment.mainScreen()
+            ?? screens.first
+        guard let nextFrame = PanelPlacement.adjustedFrameForScreenChange(
+            currentFrame: currentRect,
+            level: currentLevel,
+            scale: settings.fontScale.factor,
+            savedFullSize: settings.fullPanelSize,
+            screens: screens,
+            fallbackScreen: fallback
+        ) else {
+            return
         }
-        lastTargetDisplayID = settingsStore.settings.targetDisplayID
+        if nextFrame != currentRect {
+            applyFrame(nextFrame, to: panel, level: currentLevel, settings: settings)
+        }
     }
 
-    private func isTargetDisplayAvailable() -> Bool {
-        guard let target = settingsStore.settings.targetDisplayID else { return true }
-        return NSScreen.screens.contains { displayID(for: $0) == target }
-    }
-
-    private func scheduleFrameSave() {
+    private func scheduleFullPanelSizeSave() {
+        guard currentLevel == .full, !applyingFrameUpdate, !applyingSettings else { return }
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
-            guard !Task.isCancelled, let self, let panel = self.panel, !self.applyingSettings else { return }
-            let frame = panel.frame
+            guard !Task.isCancelled,
+                  let self,
+                  self.currentLevel == .full,
+                  let panel = self.panel,
+                  !self.applyingFrameUpdate,
+                  !self.applyingSettings else { return }
+            let size = panel.frame.size
             self.settingsStore.update {
-                $0.windowFrame = SavedWindowFrame(
-                    x: frame.origin.x,
-                    y: frame.origin.y,
-                    width: frame.width,
-                    height: frame.height
-                )
+                $0.fullPanelSize = SavedPanelSize(width: size.width, height: size.height)
             }
         }
     }
@@ -268,30 +455,124 @@ final class PanelWindowController: NSObject, NSWindowDelegate {
     // MARK: - NSWindowDelegate
 
     func windowDidMove(_ notification: Notification) {
-        scheduleFrameSave()
+        guard !applyingFrameUpdate, let panel, panel.isVisible else { return }
+        hasUserDragged = true
+        if isTrackingMouseDrag {
+            handleDragSample(x: screenEnvironment.mouseLocation().x, at: nowProvider())
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
-        scheduleFrameSave()
+        scheduleFullPanelSizeSave()
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
-        scheduleFrameSave()
+        scheduleFullPanelSizeSave()
     }
 }
 
-private extension NSRect {
-    var area: CGFloat {
-        guard !isNull else { return 0 }
-        return width * height
+private extension ScreenGeometry {
+    init(screen: NSScreen) {
+        self.init(
+            frame: PanelRect(screen.frame),
+            visibleFrame: PanelRect(screen.visibleFrame)
+        )
+    }
+}
+
+private extension PanelRect {
+    init(_ rect: NSRect) {
+        self.init(x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height)
+    }
+
+    var nsRect: NSRect {
+        NSRect(x: x, y: y, width: width, height: height)
     }
 }
 
 private final class HeYingPanel: NSPanel {
+    var bypassFrameConstraint = false
+    var onRightClick: (() -> Void)?
+    var onEscapeClose: (() -> Void)?
+    var onDragBegan: ((Double, TimeInterval) -> Void)?
+    var onDragEnded: (() -> Void)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        bypassFrameConstraint ? frameRect : super.constrainFrameRect(frameRect, to: screen)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            guard !ignoresMouseEvents else {
+                super.sendEvent(event)
+                return
+            }
+            onDragBegan?(Double(NSEvent.mouseLocation.x), event.timestamp)
+            super.sendEvent(event)
+            // AppKit 的 isMovableByWindowBackground 拖拽循环会在内部消费 leftMouseUp；
+            // 若此刻已无鼠标按键按下，立即复位拖拽与晃动手势状态。
+            if NSEvent.pressedMouseButtons == 0 {
+                onDragEnded?()
+            }
+        case .leftMouseUp:
+            super.sendEvent(event)
+            onDragEnded?()
+        case .rightMouseDown:
+            guard !ignoresMouseEvents else { return }
+            if !isControlArea(at: event.locationInWindow) {
+                onRightClick?()
+            }
+            return
+        case .rightMouseUp:
+            return
+        case .keyDown:
+            if handleEscapeKeyDown(event, requireKeyWindow: true) {
+                return
+            }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+
+    @discardableResult
+    func handleEscapeKeyDown(_ event: NSEvent, requireKeyWindow: Bool = true) -> Bool {
+        guard !requireKeyWindow || isKeyWindow else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control])
+        guard event.keyCode == 53, modifiers.isEmpty else { return false }
+        onEscapeClose?()
+        return true
+    }
+
+    func isControlArea(at windowPoint: NSPoint) -> Bool {
+        guard let contentView else { return false }
+        if let hitView = contentView.hitTest(windowPoint), hitView is NSControl {
+            return true
+        }
+        let screenPoint = convertPoint(toScreen: windowPoint)
+        var current: Any? = contentView.accessibilityHitTest(screenPoint)
+        var hops = 0
+        while let element = current, hops < 6 {
+            if let accessible = element as? any NSAccessibilityProtocol {
+                if let role = accessible.accessibilityRole(),
+                   role == .button || role == .checkBox || role == .slider || role == .popUpButton || role == .menuButton {
+                    return true
+                }
+                current = accessible.accessibilityParent()
+            } else {
+                current = nil
+            }
+            hops += 1
+        }
+        return false
+    }
+
     override func cancelOperation(_ sender: Any?) {
-        // 副屏面板不响应 Esc，避免用户在面板上按 Esc 时误触窗口行为。
+        guard isKeyWindow else { return }
+        onEscapeClose?()
     }
 }

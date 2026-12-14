@@ -5,61 +5,6 @@ import HeYingCore
 import Testing
 @testable import HeYingApp
 
-private final class FakeKeyEventMonitor: KeyEventMonitoring {
-    var onKeyEvent: ((PhysicalKeyEvent) -> Void)?
-    var onMouseClick: (() -> Void)?
-    private(set) var isRunning = false
-    private(set) var startCount = 0
-    private(set) var stopCount = 0
-    /// 注入 start() 失败，复现休眠唤醒后系统拒绝重建监听的场景。
-    var shouldFailStart = false
-
-    func start() -> Bool {
-        startCount += 1
-        isRunning = !shouldFailStart
-        return !shouldFailStart
-    }
-
-    func stop() {
-        stopCount += 1
-        isRunning = false
-    }
-}
-
-private final class FakeFrontmostMonitor: FrontmostAppMonitoring {
-    var onChange: ((String?) -> Void)?
-    private(set) var startCount = 0
-
-    func start() {
-        startCount += 1
-    }
-
-    func stop() {}
-
-    func refresh() {}
-
-    /// 直接驱动控制器安装的前台应用回调。
-    func emit(_ bundleID: String?) {
-        onChange?(bundleID)
-    }
-}
-
-private final class FakeInputSourceMonitor: InputSourceMonitoring {
-    var onChange: ((InputSourceKind) -> Void)?
-    func start() {}
-    func stop() {}
-    func refresh() {}
-}
-
-private final class FakePermission: PermissionMonitoring {
-    var isGranted = true
-    var onGrantedChange: ((Bool) -> Void)?
-    func request() {}
-    func openSystemSettings() {}
-    func startPolling() {}
-    func stopPolling() {}
-}
-
 /// 采集生命周期收口测试：验证设置与前台应用两条入口都会真正停止 / 恢复
 /// 按键监听与 IPC，而不是只翻转 blacklisted 布尔值。
 @Suite("采集生命周期收口")
@@ -75,7 +20,9 @@ struct AppControllerTests {
         return IPCService(disk: disk)
     }
 
-    private func makeEnvironment() throws -> (AppController, FakeKeyEventMonitor, FakeFrontmostMonitor, FakePermission, IPCService, URL, String) {
+    private func makeEnvironment(
+        hotkeyRegistrar: FakeHotkeyRegistrar = FakeHotkeyRegistrar()
+    ) throws -> (AppController, FakeKeyEventMonitor, FakeFrontmostMonitor, FakePermission, IPCService, NotificationCenter, URL, String) {
         let home = FileManager.default.temporaryDirectory
             .appendingPathComponent("heying-appctrl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -84,6 +31,7 @@ struct AppControllerTests {
 
         var settings = AppSettings()
         settings.hasCompletedOnboarding = true
+        settings.panelVisible = true
         settings.blacklist = ["com.apple.keychain-access"]
         let store = SettingsStore(defaults: defaults, storageKey: "settings-for-tests")
         store.replace(settings)
@@ -108,6 +56,7 @@ struct AppControllerTests {
             paths: paths,
             pluginSourceURL: packageRoot.appendingPathComponent("Resources/rime/heying_notifier.lua")
         )
+        let wakeCenter = NotificationCenter()
         let controller = AppController(
             settingsStore: store,
             ipcService: ipcService,
@@ -115,9 +64,11 @@ struct AppControllerTests {
             permission: permission,
             keyMonitor: keyMonitor,
             frontmostMonitor: frontmostMonitor,
-            inputSourceMonitor: FakeInputSourceMonitor()
+            inputSourceMonitor: FakeInputSourceMonitor(),
+            hotkeyManager: HotkeyManager(registrar: hotkeyRegistrar),
+            wakeNotificationCenter: wakeCenter
         )
-        return (controller, keyMonitor, frontmostMonitor, permission, ipcService, home, suiteName)
+        return (controller, keyMonitor, frontmostMonitor, permission, ipcService, wakeCenter, home, suiteName)
     }
 
     private func cleanup(_ controller: AppController, home: URL, suiteName: String) {
@@ -144,7 +95,7 @@ struct AppControllerTests {
 
     @Test("设置里把当前应用加入黑名单：立即真正停采，移出后按原状态恢复")
     func settingsBlacklistStopsCollectionImmediately() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, _, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()
@@ -180,7 +131,7 @@ struct AppControllerTests {
 
     @Test("前台应用切换进黑名单同样停采，切出后恢复")
     func frontmostBlacklistStillStopsCollection() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, _, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()
@@ -205,7 +156,7 @@ struct AppControllerTests {
 
     @Test("权限丢失走同一收口：停采；恢复权限后重新开始")
     func permissionLossUsesSameLifecycleGate() async throws {
-        let (controller, keyMonitor, frontmostMonitor, permission, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, permission, ipcService, _, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()
@@ -228,16 +179,43 @@ struct AppControllerTests {
     }
 
     /// 与生产一致的唤醒路径：通过系统通知中心触发 didWakeNotification。
-    private func postWakeNotification() {
-        NSWorkspace.shared.notificationCenter.post(
+    private func postWakeNotification(on center: NotificationCenter) {
+        center.post(
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
     }
 
+    @Test("暂停快捷键：停止采集后原快捷键仍可恢复采集")
+    func pauseHotkeyStopsAndResumesCollection() async throws {
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, _, home, suiteName) = try makeEnvironment()
+        defer { cleanup(controller, home: home, suiteName: suiteName) }
+
+        controller.start()
+        frontmostMonitor.emit("com.apple.finder")
+        #expect(await waitUntil(ipcService.isRunning))
+        #expect(controller.isCollecting)
+
+        // 与快捷键事件相同的入口：暂停必须真正停监听、停 IPC。
+        controller.handleHotkey(.pause)
+        controller.waitForIPCQueueForTesting()
+        #expect(controller.isPaused)
+        #expect(!controller.isCollecting)
+        #expect(!keyMonitor.isRunning)
+        #expect(await waitUntil(!ipcService.isRunning))
+
+        // 暂停快捷键本身没有被注销，再按一次恢复采集。
+        controller.handleHotkey(.pause)
+        controller.waitForIPCQueueForTesting()
+        #expect(!controller.isPaused)
+        #expect(controller.isCollecting)
+        #expect(keyMonitor.isRunning)
+        #expect(await waitUntil(ipcService.isRunning))
+    }
+
     @Test("休眠唤醒：强制重建按键监听并重启 IPC")
     func wakeRebuildsMonitorAndIPC() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, wakeCenter, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()
@@ -245,7 +223,7 @@ struct AppControllerTests {
         #expect(await waitUntil(ipcService.isRunning))
         let startCountBeforeWake = keyMonitor.startCount
 
-        postWakeNotification()
+        postWakeNotification(on: wakeCenter)
         controller.waitForIPCQueueForTesting()
         #expect(await waitUntil(keyMonitor.startCount > startCountBeforeWake && keyMonitor.isRunning))
         #expect(keyMonitor.stopCount >= 1)
@@ -255,7 +233,7 @@ struct AppControllerTests {
 
     @Test("休眠唤醒后监听重建失败：如实报错并真正停止 IPC，不留泄漏")
     func wakeMonitorFailureStopsIPC() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, wakeCenter, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()
@@ -264,7 +242,7 @@ struct AppControllerTests {
         #expect(controller.isCollecting)
 
         keyMonitor.shouldFailStart = true
-        postWakeNotification()
+        postWakeNotification(on: wakeCenter)
         controller.waitForIPCQueueForTesting()
         #expect(await waitUntil(!ipcService.isRunning))
         #expect(!controller.isCollecting)
@@ -274,7 +252,7 @@ struct AppControllerTests {
 
     @Test("首次监听启动失败：如实呈现故障，不伪造权限丢失；重试成功后完全恢复")
     func firstStartFailureReportsTapErrorAndRetryRecovers() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, _, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         // 权限真实有效，但 tap 创建失败：不得把「权限丢失」写进融合状态机。
@@ -303,7 +281,7 @@ struct AppControllerTests {
 
     @Test("健康运行时手动重试：先复位采集闸门再重建，不留下假运行状态")
     func retryMonitoringWhileHealthyRebuildsCleanly() async throws {
-        let (controller, keyMonitor, frontmostMonitor, _, ipcService, home, suiteName) = try makeEnvironment()
+        let (controller, keyMonitor, frontmostMonitor, _, ipcService, _, home, suiteName) = try makeEnvironment()
         defer { cleanup(controller, home: home, suiteName: suiteName) }
 
         controller.start()

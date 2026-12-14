@@ -41,6 +41,12 @@ extension InputMonitoringPermission: PermissionMonitoring {}
 
 @MainActor
 final class AppController: ObservableObject {
+    enum PanelTransition: Equatable {
+        case open(PanelLevel)
+        case switchLevel(PanelLevel)
+        case close
+    }
+
     let settingsStore: SettingsStore
     let rimeManager: RimePluginManager
 
@@ -48,8 +54,11 @@ final class AppController: ObservableObject {
     @Published private(set) var rimeStatus: RimePluginStatus
     @Published private(set) var permissionGranted: Bool
     @Published private(set) var ipcError: String?
-    @Published private(set) var hotkeyRegistrationFailed: Bool = false
+    /// 未生效的全局快捷键及其原因，按动作分别报告；空字典表示三项全部生效或已清空。
+    @Published private(set) var hotkeyFailures: [HotkeyAction: HotkeyRegistrationFailure] = [:]
     @Published private(set) var tapError: String?
+    @Published private(set) var panelVisible: Bool = false
+    @Published private(set) var panelLevel: PanelLevel
 
     private(set) var fusion: InputFusion
     let ipcService: IPCService
@@ -59,6 +68,7 @@ final class AppController: ObservableObject {
     private let frontmostMonitor: any FrontmostAppMonitoring
     private let inputSourceMonitor: any InputSourceMonitoring
     private let hotkeyManager: HotkeyManager
+    private let wakeNotificationCenter: NotificationCenter
     private let ipcQueue = DispatchQueue(label: "com.honlnk.heying.ipc.lifecycle")
     private let ownBundleID: String
 
@@ -68,8 +78,7 @@ final class AppController: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var ipcGeneration = 0
     private var started = false
-    private var lastRegisteredHotkey: KeyCombo?
-    private var hasRegisteredHotkey = false
+    private var lastHotkeyAssignments: [HotkeyAssignment]?
     /// 当前是否允许采集。与 fusion 的 paused/blacklisted 同步，作为异步事件的同步闸门。
     private(set) var isCollecting = false
 
@@ -80,7 +89,9 @@ final class AppController: ObservableObject {
         permission: any PermissionMonitoring = InputMonitoringPermission(),
         keyMonitor: any KeyEventMonitoring = KeyEventMonitor(),
         frontmostMonitor: any FrontmostAppMonitoring = FrontmostAppMonitor(),
-        inputSourceMonitor: any InputSourceMonitoring = InputSourceMonitor()
+        inputSourceMonitor: any InputSourceMonitoring = InputSourceMonitor(),
+        hotkeyManager: HotkeyManager = HotkeyManager(),
+        wakeNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
     ) {
         let ownBundleID = Bundle.main.bundleIdentifier ?? "com.honlnk.heying"
         var configuration = FusionConfiguration(settings: settingsStore.settings)
@@ -103,8 +114,10 @@ final class AppController: ObservableObject {
         self.keyMonitor = keyMonitor
         self.frontmostMonitor = frontmostMonitor
         self.inputSourceMonitor = inputSourceMonitor
-        self.hotkeyManager = HotkeyManager()
+        self.hotkeyManager = hotkeyManager
+        self.wakeNotificationCenter = wakeNotificationCenter
         self.ipcService = ipcService
+        self.panelLevel = settingsStore.settings.panelLevel
     }
 
     var isPaused: Bool { snapshot.paused }
@@ -118,40 +131,48 @@ final class AppController: ObservableObject {
         frontmostMonitor.start()
         inputSourceMonitor.start()
         permission.startPolling()
-        registerHotkey(settingsStore.settings.pauseHotkey)
+        registerHotkeys(settingsStore.settings)
         observeSettings()
         observeWake()
-        startTickTimer()
 
         _ = fusion.handle(.rimeAvailabilityChanged(installed: rimeManager.pluginInstalled))
-        if permissionGranted {
-            _ = fusion.handle(.permissionChanged(granted: true))
+        _ = fusion.handle(.permissionChanged(granted: permissionGranted))
+
+        let initial = settingsStore.settings
+        if initial.hasCompletedOnboarding && initial.panelVisible {
+            panelLevel = initial.panelLevel
+            panelVisible = true
+            startTickTimer()
+            syncCollectionLifecycle()
+            publish(fusion.snapshot(), force: true)
+            onPanelTransition?(.open(panelLevel))
         } else {
-            _ = fusion.handle(.permissionChanged(granted: false))
+            panelVisible = false
+            syncCollectionLifecycle()
+            publish(fusion.snapshot(), force: true)
         }
-        syncCollectionLifecycle()
-        publish(fusion.snapshot(), force: true)
     }
 
     func stop() {
         guard started else { return }
         started = false
+        panelVisible = false
         isCollecting = false
         tickTimer?.invalidate()
         tickTimer = nil
         settingsCancellable?.cancel()
         settingsCancellable = nil
         if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            wakeNotificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
         permission.stopPolling()
         keyMonitor.stop()
         frontmostMonitor.stop()
         inputSourceMonitor.stop()
-        _ = hotkeyManager.register(nil)
-        lastRegisteredHotkey = nil
-        hasRegisteredHotkey = false
+        hotkeyManager.unregisterAll()
+        lastHotkeyAssignments = nil
+        hotkeyFailures = [:]
         ipcGeneration += 1
         ipcQueue.sync {
             self.ipcService.stop()
@@ -159,7 +180,92 @@ final class AppController: ObservableObject {
         settingsStore.persist()
     }
 
-    // MARK: - Actions
+    /// 面板开关动作：关闭时唤起指定级别；同级再按关闭并停止采集；另一级别直接切换不中断采集。
+    func togglePanel(_ level: PanelLevel) {
+        if !panelVisible {
+            showPanel(level)
+        } else if panelLevel == level {
+            closePanelAndStopCollection()
+        } else {
+            switchPanel(to: level)
+        }
+    }
+
+    /// 显式唤起指定面板，从空白历史开始并按权限 / 黑名单 / 手动暂停决定是否采集。
+    func showPanel(_ level: PanelLevel) {
+        guard !panelVisible else {
+            if panelLevel != level {
+                switchPanel(to: level)
+            }
+            return
+        }
+        panelLevel = level
+        panelVisible = true
+        persistPanelState()
+
+        frontmostMonitor.refresh()
+        inputSourceMonitor.refresh()
+        let currentPermission = permission.isGranted
+        if currentPermission != permissionGranted {
+            permissionGranted = currentPermission
+            _ = fusion.handle(.permissionChanged(granted: currentPermission))
+        }
+        _ = fusion.handle(.rimeAvailabilityChanged(installed: rimeManager.pluginInstalled))
+
+        if started && tickTimer == nil {
+            startTickTimer()
+        }
+        syncCollectionLifecycle()
+        publish(fusion.snapshot(), force: true)
+        onPanelTransition?(.open(level))
+    }
+
+    /// 在面板保持可见的前提下切换级别：不停止采集与 IPC，不清空输入历史。
+    func switchPanel(to level: PanelLevel) {
+        guard panelVisible else {
+            showPanel(level)
+            return
+        }
+        guard panelLevel != level else { return }
+        panelLevel = level
+        persistPanelState()
+        onPanelTransition?(.switchLevel(level))
+    }
+
+    /// 统一关闭入口：同步关闸、停止普通按键监听与 Rime IPC、递增代际、清空历史与高亮、隐藏窗口；
+    /// 两套全局面板快捷键继续保持注册。
+    func closePanelAndStopCollection() {
+        let wasVisible = panelVisible
+        panelVisible = false
+        persistPanelState()
+
+        tickTimer?.invalidate()
+        tickTimer = nil
+        isCollecting = false
+        keyMonitor.stop()
+        stopIPC()
+        tapError = nil
+        publish(fusion.handle(.panelClosed), force: true)
+        if wasVisible {
+            onPanelTransition?(.close)
+        }
+    }
+
+    func openSettingsFromPanel() {
+        onOpenSettings?()
+    }
+
+    private func persistPanelState() {
+        let visible = panelVisible
+        let level = panelLevel
+        guard settingsStore.settings.panelVisible != visible || settingsStore.settings.panelLevel != level else {
+            return
+        }
+        settingsStore.update {
+            $0.panelVisible = visible
+            $0.panelLevel = level
+        }
+    }
 
     func togglePause() {
         if fusion.paused {
@@ -256,14 +362,14 @@ final class AppController: ObservableObject {
         }
         keyMonitor.onKeyEvent = { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, self.isCollecting else { return }
+                guard let self, self.panelVisible, self.isCollecting else { return }
                 let fusionEvent: FusionEvent = event.isDown ? .keyDown(event) : .keyUp(event)
                 self.publish(self.fusion.handle(fusionEvent))
             }
         }
         keyMonitor.onMouseClick = { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.isCollecting else { return }
+                guard let self, self.panelVisible, self.isCollecting else { return }
                 self.publish(self.fusion.handle(.mouseClicked))
             }
         }
@@ -281,9 +387,9 @@ final class AppController: ObservableObject {
                 self.publish(self.fusion.handle(.inputSourceChanged(kind: kind)))
             }
         }
-        hotkeyManager.onTrigger = { [weak self] in
+        hotkeyManager.onAction = { [weak self] action in
             MainActor.assumeIsolated {
-                self?.togglePause()
+                self?.handleHotkey(action)
             }
         }
         ipcService.onEvents = { [weak self] events, generation in
@@ -306,7 +412,8 @@ final class AppController: ObservableObject {
         guard !events.isEmpty else { return }
         // 异步事件必须同时通过同步闸门、环境闸门与代际校验：
         // 暂停 / 黑名单 / 权限丢失期间到达的事件一律丢弃；上一代 IPC 的残留事件也不能穿透重启。
-        guard isCollecting,
+        guard panelVisible,
+              isCollecting,
               !fusion.paused,
               !fusion.blacklisted,
               permissionGranted,
@@ -336,11 +443,10 @@ final class AppController: ObservableObject {
 
     // MARK: - Monitoring lifecycle
 
-    /// 采集生命周期统一收口。权限、暂停、黑名单任一条件变化后都从这里走：
-    /// 满足全部条件才真正启动按键监听与 IPC，任一条件不满足立即真正停采，
-    /// 避免「设置入口只改 fusion 配置、前台切换入口才停监听」的状态不一致。
+    /// 采集生命周期统一收口。面板可见性、权限、暂停、黑名单任一条件变化后都从这里走：
+    /// 仅当面板可见且满足全部条件时才真正启动按键监听与 IPC，任一条件不满足立即真正停采。
     private func syncCollectionLifecycle() {
-        let shouldCollect = started && permissionGranted && !fusion.paused && !fusion.blacklisted
+        let shouldCollect = started && panelVisible && permissionGranted && !fusion.paused && !fusion.blacklisted
         if shouldCollect {
             guard !isCollecting else { return }
             startMonitoring()
@@ -437,7 +543,7 @@ final class AppController: ObservableObject {
         var configuration = FusionConfiguration(settings: settings)
         configuration.blacklist.insert(ownBundleID)
         fusion.applyConfiguration(configuration)
-        registerHotkey(settings.pauseHotkey)
+        registerHotkeys(settings)
         // 黑名单在这里变化时同样必须立即真正停采 / 恢复，而不是只改显示状态。
         syncCollectionLifecycle()
         publish(fusion.snapshot(), force: true)
@@ -448,17 +554,37 @@ final class AppController: ObservableObject {
         ipcQueue.sync {}
     }
 
-    private func registerHotkey(_ combo: KeyCombo?) {
-        if hasRegisteredHotkey, combo == lastRegisteredHotkey, !hotkeyRegistrationFailed {
-            return
+    /// 全局快捷键入口。暂停与两套面板开关各自独立分发，不共用一个无法区分动作的回调。
+    func handleHotkey(_ action: HotkeyAction) {
+        switch action {
+        case .pause:
+            togglePause()
+        case .keymapPanel, .fullPanel:
+            guard let level = action.panelLevel else { return }
+            if let onTogglePanel {
+                onTogglePanel(level)
+            } else {
+                togglePanel(level)
+            }
         }
-        lastRegisteredHotkey = combo
-        hasRegisteredHotkey = true
-        hotkeyRegistrationFailed = !hotkeyManager.register(combo)
+    }
+
+    /// 供测试观察面板快捷键分发的钩子；未设置时直接走 `togglePanel(_:)`。
+    var onTogglePanel: ((PanelLevel) -> Void)?
+    var onPanelTransition: ((PanelTransition) -> Void)?
+    var onOpenSettings: (() -> Void)?
+
+    /// 三项快捷键各自独立注册。只有分配发生变化（或上次有未生效项需要重试）时才
+    /// 重建注册，其余设置变化不触碰已注册的全局快捷键。
+    private func registerHotkeys(_ settings: AppSettings) {
+        let assignments = settings.hotkeyAssignments
+        guard assignments != lastHotkeyAssignments || !hotkeyFailures.isEmpty else { return }
+        lastHotkeyAssignments = assignments
+        hotkeyFailures = hotkeyManager.register(assignments)
     }
 
     private func observeWake() {
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        wakeObserver = wakeNotificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
@@ -475,7 +601,7 @@ final class AppController: ObservableObject {
         publish(fusion.handle(.wake), force: true)
         // 唤醒同样遵守采集生命周期收口：任一条件不满足都必须真正停采（含 IPC），
         // 不能只关 isCollecting 闸门留下仍在运行的监听与内存盘。
-        guard permissionGranted, !fusion.paused, !fusion.blacklisted else {
+        guard panelVisible, permissionGranted, !fusion.paused, !fusion.blacklisted else {
             stopCollection()
             return
         }
