@@ -30,7 +30,7 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Resolve & verify version
         id: ver
@@ -118,7 +118,7 @@ jobs:
 
       - name: Upload workflow artifact (manual run)
         if: github.event_name != 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: HeYing-${{ steps.ver.outputs.version }}-macos-arm64
           path: release-assets/*
