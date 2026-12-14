@@ -26,6 +26,9 @@ cp "$BIN_PATH" "$CONTENTS/MacOS/HeYingApp"
 cp "$ROOT/Resources/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp "$ROOT/Resources/rime/heying_notifier.lua" "$CONTENTS/Resources/rime/heying_notifier.lua"
+for lproj in "$ROOT"/Resources/*.lproj; do
+    [[ -d "$lproj" ]] && cp -R "$lproj" "$CONTENTS/Resources/"
+done
 printf 'APPL????' > "$CONTENTS/PkgInfo"
 
 # 清理可能影响签名校验的扩展属性。
