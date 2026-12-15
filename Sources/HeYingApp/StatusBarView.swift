@@ -1,3 +1,4 @@
+import AppKit
 import HeYingCore
 import SwiftUI
 
@@ -49,21 +50,12 @@ struct StatusBarView: View {
     }
 
     private var logo: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 9 * theme.scale, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [theme.accent, theme.initialTint.opacity(0.85)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            Text("鹤")
-                .font(.system(size: 14 * theme.scale, weight: .bold, design: .serif))
-                .foregroundStyle(theme.isDark ? Color.black.opacity(0.78) : Color.white)
-        }
-        .frame(width: 32 * theme.scale, height: 32 * theme.scale)
-        .shadow(color: theme.accent.opacity(0.28), radius: 8 * theme.scale, y: 2)
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fit)
+            .frame(width: 32 * theme.scale, height: 32 * theme.scale)
+            .shadow(color: theme.accent.opacity(0.22), radius: 8 * theme.scale, y: 2)
     }
 
     private var stateIcon: String {

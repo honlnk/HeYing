@@ -28,16 +28,7 @@ struct RimeSettingsView: View {
                 }
 
                 HStack(spacing: 9) {
-                    Button("安装插件") { install() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(controller.rimeStatus == .squirrelNotInstalled)
-                    Button("重新安装") { install() }
-                        .buttonStyle(.bordered)
-                        .disabled(controller.rimeStatus == .squirrelNotInstalled)
-                    Button("卸载插件") { uninstall() }
-                        .buttonStyle(.bordered)
-                        .disabled(controller.rimeStatus == .squirrelNotInstalled
-                            || controller.rimeStatus == .pluginNotInstalled)
+                    actionButtons
                 }
 
                 Text("「已连接」只在使用鼠须管输入法时显示。鹤影按输入源区分三种状态：鼠须管为双拼，系统拼音等其它拼音输入法为全拼，ABC 等键盘布局为英文。切到全拼或英文后只高亮按键、不做双拼还原，状态回到「已安装，待连接」，切回鼠须管后自动恢复。")
@@ -94,6 +85,32 @@ struct RimeSettingsView: View {
         case .pluginNotInstalled: return .secondary
         case .installNeedsRepair: return .red
         case .squirrelNotInstalled: return .red
+        }
+    }
+
+    /// 动作按钮按状态互斥显示：只呈现当前状态该做的那一个主操作，
+    /// 已安装后的维护操作也不再与「安装 / 重新安装」同时出现。
+    @ViewBuilder
+    private var actionButtons: some View {
+        switch controller.rimeStatus {
+        case .squirrelNotInstalled:
+            EmptyView()
+        case .pluginNotInstalled:
+            Button("安装插件") { install() }
+                .buttonStyle(.borderedProminent)
+        case .installNeedsRepair:
+            Button("重新安装") { install() }
+                .buttonStyle(.borderedProminent)
+            Button("卸载插件") { uninstall() }
+                .buttonStyle(.bordered)
+        case .installedNotConnected:
+            Button("重新安装") { install() }
+                .buttonStyle(.bordered)
+            Button("卸载插件") { uninstall() }
+                .buttonStyle(.bordered)
+        case .connected:
+            Button("卸载插件") { uninstall() }
+                .buttonStyle(.bordered)
         }
     }
 

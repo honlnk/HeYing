@@ -77,20 +77,11 @@ struct SettingsRootView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.accentColor, .cyan.opacity(0.75)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                    Text("鹤")
-                        .font(.system(size: 12, weight: .bold, design: .serif))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: 26, height: 26)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 28, height: 28)
                 Text("鹤影设置")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
             }
