@@ -21,7 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * 主页面：显示版本号、悬浮面板权限与无障碍按键高亮状态、使用说明与隐私边界。
+ * 主页面：显示版本号、悬浮面板权限状态、使用说明与隐私边界。
  * 从桌面图标或非侧边栏入口进入；从侧边栏进入但未授权抬窗权限时也先到这里，
  * 授权完成返回后自动启动悬浮面板并 finish，回到之前的应用。
  */
@@ -101,7 +101,6 @@ class HomeActivity : Activity() {
 
         column.addView(header())
         column.addView(overlayCard())
-        column.addView(highlightCard())
         column.addView(usageCard())
         column.addView(aboutCard())
 
@@ -186,33 +185,6 @@ class HomeActivity : Activity() {
             })
         } else {
             card.addView(buttons)
-        }
-        return card
-    }
-
-    private fun highlightCard(): View {
-        val enabled = KeyHighlightAccessibilityService.isEnabled(this)
-        val card = card(getString(R.string.home_highlight_title))
-        card.addView(statusRow(enabled, getString(R.string.home_highlight_enabled), getString(R.string.home_highlight_disabled)))
-        card.addView(body(getString(R.string.home_highlight_body)))
-
-        val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        buttons.addView(actionButton(
-            getString(if (enabled) R.string.home_highlight_settings else R.string.home_highlight_enable),
-            primary = !enabled
-        ) {
-            openAccessibilitySettings()
-        })
-        buttons.addView(spacer())
-        buttons.addView(actionButton(getString(R.string.home_app_info_button), primary = false) {
-            openAppDetails()
-        })
-        card.addView(buttons)
-        if (!enabled) {
-            card.addView(body(getString(R.string.home_highlight_restricted_tip)))
         }
         return card
     }
@@ -349,14 +321,6 @@ class HomeActivity : Activity() {
         )
         try {
             startActivity(intent)
-        } catch (_: Exception) {
-            openAppDetails()
-        }
-    }
-
-    private fun openAccessibilitySettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         } catch (_: Exception) {
             openAppDetails()
         }

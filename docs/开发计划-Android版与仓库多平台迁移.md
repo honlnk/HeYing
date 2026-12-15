@@ -316,6 +316,8 @@ android/
 ## 九（追加）、Android v0.2：主页面与按键高亮（2026-12-15 追加）
 
 > 本阶段追加需求：桌面图标进入主页面（含版本号与状态信息），vivo 智慧侧边栏继续一键直开键位面板；Android 端新增「按键高亮」——通过无障碍服务监听文本变化，在悬浮面板中高亮刚输入的字母并按 macOS 同样节奏余晖消退，不做顶部摘要/拼音/上屏展示。
+>
+> **后续变更（2026-12-15）**：真机使用发现按键高亮在软键盘场景下基本无效，用户决定移除该功能，主页面与入口分流保留；移除详情见 9.4。
 
 ### 9.1 追加决策
 
@@ -352,6 +354,14 @@ android/
 4. 不做设置页持久化开关、主题切换、透明度/字号调节（沿用系统深浅色）；
 5. 不新增 Android 发版工作流、官网下载区与签名发布链路；
 6. 不修改 macOS 端功能与共享键位数据格式。
+
+### 9.4 按键高亮移除记录（2026-12-15）
+
+- **反馈与结论**：真机开启无障碍服务后，在搜狗输入法等主流软键盘下打字，面板基本不亮。原因：Android 软键盘不发送 `KeyEvent`，`AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED` 只在部分标准 `EditText`（如系统搜索框）逐字母触发；微信等自绘输入框与搜狗拼音组合串不触发，除非自研输入法或读屏，侵入性大且不值得。用户确认「好 移除这个功能吧」。
+- **移除范围**：删除 `KeyHighlightAccessibilityService`、`KeyHighlightBus`、`KeyHighlightExtractor`、`KeyHighlightState` 以及对应 JVM 单测与 `res/xml/accessibility_service_config.xml`；`AndroidManifest.xml` 移除无障碍 service 声明；`strings.xml` 移除无障碍/高亮相关文案并更新隐私说明；`HomeActivity` 移除「按键高亮」卡片与无障碍设置入口；`KeymapPanelView` 移除高亮状态、画笔、Choreographer 逐帧重绘与绘制逻辑，恢复静态 26 键；`KeymapOverlayService` 移除总线注册与 `onHighlightLetters`。
+- **保留内容**：主页面（版本号、悬浮面板权限状态、显示/关闭面板按钮、使用提示、关于与隐私）、`MainActivity` 透明路由与 vivo 侧边栏入口分流、`LaunchSource`、`ACTION_STATE_CHANGED` 状态广播与主页面即时刷新、`versionName 0.2.0` / `versionCode 2`。
+- **隐私文案**：主页面「不联网、不写磁盘、不截屏、不读取剪贴板，不读取任何输入内容；悬浮面板仅在显示期间绘制。」
+- **验证**：`:app:testDebugUnitTest` 21 项全绿（`DoubleTapTrackerTest` 5、`KeymapDataTest` 3、`KeymapLayoutTest` 4、`LaunchSourceTest` 4、`OverlayBoundsTest` 5）+ `:app:assembleDebug` 成功；grep 确认 Android 源码、Manifest、资源中无 `KeyHighlight`/`highlight`/无障碍残留；真机 vivo V2361A 重装后主页面无「按键高亮」卡片、`am start` 正常进入主页面。
 
 ## 九、文档同步计划与施工日志
 
