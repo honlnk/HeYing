@@ -63,7 +63,13 @@ cleanup_temp_keychain() {
         rm -rf "$TEMP_KEYCHAIN_DIR" 2>/dev/null || true
     fi
 }
-trap cleanup_temp_keychain EXIT
+on_exit() {
+    local code=$?
+    cleanup_temp_keychain
+    exit "$code"
+}
+# Bash 3.2 的 EXIT trap 末尾命令成功时会吞掉原始退出码，这里显式保留。
+trap on_exit EXIT
 
 if [[ -n "${HEYING_CODESIGN_P12_BASE64:-}" ]]; then
     if [[ -z "${HEYING_CODESIGN_P12_PASSWORD:-}" ]]; then
@@ -99,8 +105,10 @@ elif [[ -f "$SIGN_KEYCHAIN" && -f "$SIGN_PASSWORD_FILE" ]]; then
 fi
 
 CODESIGN_ARGS=(--force --timestamp=none)
+# 注意：Bash 3.2 在非 UTF-8 locale 下会把紧邻 `$VAR` 的中文标点吞进变量名，
+# 这里一律用「前缀 + 变量 + 后缀」的拼接写法，避免 unbound variable。
 if [[ -n "$SIGN_KEYCHAIN_PASSWORD" && -f "$SIGN_KEYCHAIN" ]] && \
-   security find-identity -v -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | LC_ALL=C grep -Fq "$SIGN_IDENTITY"; then
+   security find-identity -p codesigning "$SIGN_KEYCHAIN" 2>/dev/null | LC_ALL=C grep -Fq "$SIGN_IDENTITY"; then
     if [[ -z "$TEMP_KEYCHAIN" ]] && ! security list-keychains -d user | LC_ALL=C grep -Fq "$SIGN_KEYCHAIN"; then
         PREVIOUS_CHAINS="$(security list-keychains -d user | tr -d '"' | tr '\n' ' ')"
         # shellcheck disable=SC2086
@@ -108,11 +116,11 @@ if [[ -n "$SIGN_KEYCHAIN_PASSWORD" && -f "$SIGN_KEYCHAIN" ]] && \
     fi
     security unlock-keychain -p "$SIGN_KEYCHAIN_PASSWORD" "$SIGN_KEYCHAIN" >/dev/null
     CODESIGN_ARGS+=(--sign "$SIGN_IDENTITY" --keychain "$SIGN_KEYCHAIN")
-    echo "    身份: $SIGN_IDENTITY"
+    echo "    身份: ${SIGN_IDENTITY}"
 else
     if [[ -n "${HEYING_CODESIGN_P12_BASE64:-}" ]]; then
         # 显式传入了 p12 却找不到可用身份，不能静默退回 ad-hoc（会让每次更新重新授权）。
-        echo "错误：已导入 p12，但钥匙串中没有可用于签名的身份「$SIGN_IDENTITY」（证书可能已过期或未包含私钥）" >&2
+        echo "错误：已导入 p12，但钥匙串中没有可用于签名的身份（证书可能已过期或未包含私钥）：${SIGN_IDENTITY}" >&2
         exit 1
     fi
     CODESIGN_ARGS+=(--sign -)
