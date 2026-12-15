@@ -77,16 +77,17 @@
 - **构建环境**：已安装 Xcode Command Line Tools（支持 Swift 6.1，无需安装完整版 Xcode）。
 - **可选输入法**：[鼠须管（Squirrel / Rime）](https://rime.im/) + 雾凇拼音 + 小鹤双拼，用于同步真实上屏文字。
 
-### 下载安装（macOS Apple Silicon）
+### 下载安装
 
-- **官网下载**：访问 [https://heying.honlnk.com](https://heying.honlnk.com) 或 [GitHub Releases](https://github.com/honlnk/HeYing/releases/latest) 直接下载最新 `.dmg` 安装包。
-- **终端一键安装（推荐 · 免 Gatekeeper 弹窗）**：
+- **macOS（Apple Silicon）**：访问 [https://heying.honlnk.com](https://heying.honlnk.com) 或 [GitHub Releases](https://github.com/honlnk/HeYing/releases/latest) 直接下载最新 `.dmg` 安装包，或使用下方终端一键安装命令（推荐 · 免 Gatekeeper 弹窗）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/install.sh | sh
 ```
 
 > 若通过浏览器直接下载 DMG 并在首次打开时遇到「无法验证开发者」提示，可在 **系统设置 → 隐私与安全性** 点击「仍要打开」，或执行 `xattr -cr /Applications/HeYing.app`。
+
+- **Android（7.0+，目前仅针对 vivo 体验优化）**：访问 [https://heying.honlnk.com](https://heying.honlnk.com) 或 [GitHub Releases](https://github.com/honlnk/HeYing/releases/latest) 直接下载最新 `HeYing_*_android.apk` 安装（详见下方「[Android 轻量版](#android-轻量版悬浮键位面板)」）。
 
 ### 从源码构建并安装
 
@@ -198,7 +199,7 @@ flowchart LR
 | `macos/Tests/HeYingCoreTests` | 核心算法测试、411 合法音节覆盖、故障回滚测试、共享键位数据一致性及真实内存盘 Lua 跨进程联调 |
 | `macos/Tests/HeYingAppTests` | 面板生命周期、快捷键管理、窗口布局、交互测试及离屏界面快照测试 |
 | `macos/Resources` | 应用图标、信息配置表及鼠须管 Lua 通知插件本体 |
-| `macos/scripts/` | 构建应用包（`build_app.sh`）、封装 DMG（`build_dmg.sh`）、版本同步（`bump-version.sh`）、一键安装脚本（`install.sh`）与共享键位数据生成（`generate-shared-keymap.sh`） |
+| `macos/scripts/` | 构建应用包（`build_app.sh`）、封装 DMG（`build_dmg.sh`）、双端版本同步（`bump-version.sh`）、一键安装脚本（`install.sh`）与共享键位数据生成（`generate-shared-keymap.sh`） |
 | `android/` | Android 轻量版：透明入口 Activity + 主页面 + 悬浮键位面板（Kotlin，原生 View 自绘，零第三方运行时依赖） |
 | `shared/flypy-keymap.json` | macOS 与 Android 共用的 26 键小鹤双拼键位与 411 合法音节数据，macOS 单测校验两端一致 |
 | `website/` | 静态项目官网（部署至 [heying.honlnk.com](https://heying.honlnk.com)） |
@@ -231,15 +232,18 @@ cd ../android
 
 ## Android 轻量版（悬浮键位面板）
 
-Android 版只做一件事：从 vivo 智慧侧边栏点一下「鹤影」，立刻在任意应用之上显示小鹤双拼 26 键键位面板，帮助练习盲打。它**不联网、不写磁盘**，只要求「显示在其他应用上层」权限，不读取任何输入内容。
+> **机型适配说明**：Android 版目前**仅针对 vivo（OriginOS）的使用体验进行了实机验证与优化**（包括智慧侧边栏一键直开悬浮面板等快捷交互）；其他 Android 7.0+ 机型可正常安装并通过主页面开关使用，但暂未逐一做系统级适配。
 
+Android 版只做一件事：在需要查键时快速在任意应用之上显示小鹤双拼 26 键键位面板，帮助练习盲打。它**不联网、不写磁盘**，只要求「显示在其他应用上层」权限，不读取任何输入内容。
+
+- **直接安装**：在 [项目官网](https://heying.honlnk.com) 或 [GitHub Releases](https://github.com/honlnk/HeYing/releases/latest) 下载 `HeYing_*_android.apk` 安装即可（CI 使用固定 PKCS12 keystore 签名，后续版本可直接覆盖升级）。
 - **主页面**：从桌面图标进入，显示版本号（当前 `v0.2.0` / versionCode `2`）、悬浮面板授权状态与「显示 / 关闭面板」按钮、使用提示与隐私说明。
-- **入口分流**：vivo 智慧侧边栏点击鹤影且已授权 → 直接弹出悬浮面板并立刻返回原应用；桌面图标或其他入口 → 进入主页面；从侧边栏点击但尚未授权 → 先进入主页面提示「去授权」，授权返回后自动弹出面板并回到原应用。
-- **首次使用**：安装 APK 后先通过桌面图标或侧边栏点一次「鹤影」，按主页面卡片点「去授权」，在系统「悬浮窗」列表里打开鹤影的开关；返回后会自动弹出面板。之后从侧边栏点击即可直接显示，不再出现引导页。
-- **交互**：面板默认居中、宽度约 92% 屏宽；按住任意位置即可拖动，本次显示期间会记住拖动位置；**双击面板任意位置关闭**（也可用通知里的「关闭」）。重新从侧边栏点击会回到默认居中位置。
+- **入口分流（vivo 智慧侧边栏优化）**：vivo 智慧侧边栏点击鹤影且已授权 → 直接弹出悬浮面板并立刻返回原应用；桌面图标或其他入口 → 进入主页面；从侧边栏点击但尚未授权 → 先进入主页面提示「去授权」，授权返回后自动弹出面板并回到原应用。
+- **首次使用**：安装 APK 后先通过桌面图标或侧边栏点一次「鹤影」，按主页面卡片点「去授权」，在系统「悬浮窗」列表里打开鹤影的开关；返回后会自动弹出面板。之后在 vivo 机型上从侧边栏点击即可直接显示，不再出现引导页。
+- **交互**：面板默认居中、宽度约 92% 屏宽；按住任意位置即可拖动，本次显示期间会记住拖动位置；**双击面板任意位置关闭**（也可用通知里的「关闭」）。重新唤起会回到默认居中位置。
 - **主题**：自动跟随系统深浅色，面板配色与 macOS 版「常驻提示」键位面板一致。
-- **添加到 vivo 智慧侧边栏**：打开系统「设置 → 快捷与辅助 → 智慧侧边栏 → 编辑」，在应用列表里勾选「鹤影」并保存，即可在侧边栏点击图标启动。
-- **构建与安装**：
+- **添加到 vivo 智慧侧边栏**：打开系统「设置 → 快捷与辅助 → 智慧侧边栏 → 编辑」，在应用列表里勾选「鹤影」并保存，即可在侧边栏点击图标一键直开。
+- **本地构建与安装**：
 
 ```bash
 cd android
@@ -247,7 +251,7 @@ cd android
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-- **发布签名**：与 macOS 版一致，仓库不保存密钥；CI 或本地通过环境变量 `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` 注入 PKCS12 发布密钥时，release 包使用固定签名，否则回退 debug 签名。
+- **发布签名**：与 macOS 版一致，仓库不保存密钥；CI 通过仓库 Secrets（`ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS`）或本地通过环境变量 `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` 注入 PKCS12 发布密钥时，release 包使用固定签名，否则回退 debug 签名。
 
 ---
 

@@ -7,7 +7,7 @@
 | 文件 | 适用平台 |
 |---|---|
 | `HeYing_{{VERSION}}_aarch64.dmg` | macOS 14.0+（Apple Silicon） |
-| `HeYing_{{VERSION}}_android.apk` | Android 7.0+（API 24+） |
+| `HeYing_{{VERSION}}_android.apk` | Android 7.0+（目前仅针对 vivo / OriginOS 体验优化） |
 
 ## macOS 安装说明
 
@@ -32,9 +32,11 @@ curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/in
 
 ## Android 安装与使用说明
 
+> **适配说明**：Android 版目前仅针对 **vivo（OriginOS）** 的使用体验进行了实机优化（支持智慧侧边栏一键直开）；其他 Android 7.0+ 机型可正常安装并通过主页面开关使用，暂未逐一做系统级适配。
+
 1. 下载 `HeYing_{{VERSION}}_android.apk` 并允许系统安装未知来源应用。
 2. 首次打开后，按主页面引导授予「**显示在其他应用上层**（悬浮窗）」权限；本应用纯本地运行，不申请联网或无障碍权限。
-3. 拖动面板可自由调整位置，**双击面板任意位置**即可关闭；配合系统侧边栏 / 快捷入口（如 OriginOS 侧边栏）可一键直开悬浮键位图。
+3. 拖动面板可自由调整位置，**双击面板任意位置**即可关闭；vivo 机型可将鹤影加入「智慧侧边栏」实现一键直开悬浮键位图。
 
 ## 更多链接
 
