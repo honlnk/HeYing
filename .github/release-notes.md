@@ -13,7 +13,7 @@
 ## 终端一键安装（推荐，免 Gatekeeper 弹窗）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/install.sh | sh
 ```
 
 ## 浏览器下载 DMG 后首次打开被拦截怎么办

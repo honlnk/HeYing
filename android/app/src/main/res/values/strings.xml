@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">鹤影</string>
+    <string name="guide_title">鹤影键位</string>
+    <string name="guide_body">在系统设置中开启「显示在其他应用上层」权限后，从侧边栏或桌面点击鹤影即可直接显示小鹤双拼键位面板。</string>
+    <string name="guide_grant">去授权</string>
+    <string name="guide_close">关闭</string>
+    <string name="notification_channel_name">键位面板状态</string>
+    <string name="notification_title">鹤影键位面板正在显示</string>
+    <string name="notification_text">点按通知中的「关闭」可收起面板</string>
+    <string name="notification_action_close">关闭</string>
+    <string name="panel_content_description">小鹤双拼键位面板</string>
+    <string name="close_content_description">关闭键位面板</string>
+</resources>

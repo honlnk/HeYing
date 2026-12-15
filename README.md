@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="Resources/Assets/AppIcon-1024.png" width="96" height="96" alt="鹤影图标" />
+<img src="macos/Resources/Assets/AppIcon-1024.png" width="96" height="96" alt="鹤影图标" />
 
 # 鹤影 · HeYing
 
-**专为 macOS 打造的按需唤起小鹤双拼练习助手**
+**小鹤双拼练习助手：macOS 按需唤起 + Android 悬浮键位面板**
 
 常驻菜单栏 · 卡顿自动浮现键位 · 拖拽晃动即关 · 纯本地零联网
 
@@ -12,6 +12,7 @@
   <a href="https://heying.honlnk.com"><img src="https://img.shields.io/badge/%E5%AE%98%E7%BD%91-%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88-0284C7?style=flat-square" alt="项目官网与下载" /></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-111827?style=flat-square&logo=apple&logoColor=white" alt="macOS 14+" />
   <img src="https://img.shields.io/badge/Swift-SwiftUI-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift & SwiftUI" />
+  <img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/Rime-%E9%BC%A0%E9%A1%BB%E7%AE%A1%E5%8F%AF%E9%80%89%E8%81%94%E5%8A%A8-0F766E?style=flat-square" alt="鼠须管可选联动" />
   <img src="https://img.shields.io/badge/%E9%9A%90%E7%A7%81-%E4%B8%8D%E8%81%94%E7%BD%91%20%C2%B7%20%E4%BB%85%E9%A9%BB%E7%95%99%E5%86%85%E5%AD%98-2563EB?style=flat-square" alt="不联网 仅驻留内存" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-16A34A?style=flat-square" alt="MIT License" /></a>
@@ -82,7 +83,7 @@
 - **终端一键安装（推荐 · 免 Gatekeeper 弹窗）**：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/install.sh | sh
 ```
 
 > 若通过浏览器直接下载 DMG 并在首次打开时遇到「无法验证开发者」提示，可在 **系统设置 → 隐私与安全性** 点击「仍要打开」，或执行 `xattr -cr /Applications/HeYing.app`。
@@ -92,7 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.
 ```bash
 # 克隆仓库
 git clone git@github.com:honlnk/HeYing.git
-cd HeYing
+cd HeYing/macos
 
 # 编译检查与自动化测试
 swift build
@@ -191,22 +192,24 @@ flowchart LR
 
 | 目录 / 文件 | 说明 |
 | --- | --- |
-| `Sources/HeYingCore` | 核心引擎：小鹤双拼解码、输入融合状态机、内存盘通信、Rime 配置事务管理、面板几何与晃动识别 |
-| `Sources/HeYingApp` | macOS 应用层：按键监听、全局快捷键、键位面板与完整面板界面、菜单栏、设置中心与首次引导 |
-| `Tests/HeYingCoreTests` | 核心算法测试、411 合法音节覆盖、故障回滚测试及真实内存盘 Lua 跨进程联调 |
-| `Tests/HeYingAppTests` | 面板生命周期、快捷键管理、窗口布局、交互测试及离屏界面快照测试 |
-| `Resources` | 应用图标、信息配置表及鼠须管 Lua 通知插件本体 |
-| `scripts/` | 构建应用包（`build_app.sh`）、封装 DMG（`build_dmg.sh`）、版本同步（`bump-version.sh`）与一键安装脚本（`install.sh`） |
+| `macos/` | macOS 版完整工程（SwiftPM） |
+| `macos/Sources/HeYingCore` | 核心引擎：小鹤双拼解码、输入融合状态机、内存盘通信、Rime 配置事务管理、面板几何与晃动识别 |
+| `macos/Sources/HeYingApp` | macOS 应用层：按键监听、全局快捷键、键位面板与完整面板界面、菜单栏、设置中心与首次引导 |
+| `macos/Tests/HeYingCoreTests` | 核心算法测试、411 合法音节覆盖、故障回滚测试、共享键位数据一致性及真实内存盘 Lua 跨进程联调 |
+| `macos/Tests/HeYingAppTests` | 面板生命周期、快捷键管理、窗口布局、交互测试及离屏界面快照测试 |
+| `macos/Resources` | 应用图标、信息配置表及鼠须管 Lua 通知插件本体 |
+| `macos/scripts/` | 构建应用包（`build_app.sh`）、封装 DMG（`build_dmg.sh`）、版本同步（`bump-version.sh`）、一键安装脚本（`install.sh`）与共享键位数据生成（`generate-shared-keymap.sh`） |
+| `android/` | Android 轻量版：透明入口 Activity + 悬浮键位面板（Kotlin，原生 View 自绘，零第三方运行时依赖） |
+| `shared/flypy-keymap.json` | macOS 与 Android 共用的 26 键小鹤双拼键位与 411 合法音节数据，macOS 单测校验两端一致 |
 | `website/` | 静态项目官网（部署至 [heying.honlnk.com](https://heying.honlnk.com)） |
 | `docs` | 需求文档、阶段开发计划及本说明引用的演示素材 |
 
 ### 常用开发命令
 
 ```bash
-# 仅编译
+# macOS（在 macos/ 目录下执行）
+cd macos
 swift build
-
-# 运行全套自动化测试
 swift test
 
 # 生成全状态离屏界面快照（用于视觉回归检查）
@@ -214,7 +217,35 @@ HEYING_SNAPSHOT_DIR=/tmp/heying-snapshots swift test --filter PanelSnapshotTests
 
 # 打包发布版应用
 ./scripts/build_app.sh
+
+# Android（在 android/ 目录下执行）
+cd ../android
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug   # 产物：app/build/outputs/apk/debug/app-debug.apk
+
+# 重新生成共享键位数据（修改 Flypy.swift 后执行）
+../macos/scripts/generate-shared-keymap.sh
 ```
+
+---
+
+## Android 轻量版（悬浮键位面板）
+
+Android 版只做一件事：从 vivo 智慧侧边栏（或桌面图标）点一下「鹤影」，立刻在任意应用之上显示小鹤双拼 26 键键位面板，方便随时瞟一眼声韵母。它**不监听输入、不联网、不写磁盘**，只要求「显示在其他应用上层」权限。
+
+- **首次使用**：安装 APK 后先通过桌面图标或侧边栏点一次「鹤影」，按引导卡片点「去授权」，在系统「悬浮窗」列表里打开鹤影的开关；返回后会自动弹出面板。之后从侧边栏点击即可直接显示，不再出现任何引导页。
+- **交互**：面板默认居中、宽度约 92% 屏宽；按住任意非 ✕ 处即可拖动，本次显示期间会记住拖动位置；点右上角 ✕ 关闭。重新从侧边栏点击会回到默认居中位置。
+- **主题**：自动跟随系统深浅色，面板配色与 macOS 版「常驻提示」键位面板一致。
+- **添加到 vivo 智慧侧边栏**：打开系统「设置 → 快捷与辅助 → 智慧侧边栏 → 编辑」，在应用列表里勾选「鹤影」并保存，即可在侧边栏点击图标启动。
+- **构建与安装**：
+
+```bash
+cd android
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+- **发布签名**：与 macOS 版一致，仓库不保存密钥；CI 或本地通过环境变量 `KEYSTORE_FILE` / `KEYSTORE_PASSWORD` / `KEY_ALIAS` 注入 PKCS12 发布密钥时，release 包使用固定签名，否则回退 debug 签名。
 
 ---
 

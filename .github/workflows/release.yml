@@ -6,9 +6,9 @@
 # 开源免签名分发路线：无需 Apple Developer 证书/公证，仅依赖 GITHUB_TOKEN。
 # 但为了跨版本更新时 TCC「输入监控」授权不失效，CI 会用仓库 secrets 导入与本地一致的
 # 自签名证书（HEYING_CODESIGN_P12_BASE64 / HEYING_CODESIGN_P12_PASSWORD）来签名；
-# 若 secrets 未配置，scripts/build_app.sh 会退回 ad-hoc 并在日志里明确提示。
+# 若 secrets 未配置，macos/scripts/build_app.sh 会退回 ad-hoc 并在日志里明确提示。
 #
-# 资产命名契约（官网与 scripts/install.sh 按此解析）：
+# 资产命名契约（官网与 macos/scripts/install.sh 按此解析）：
 #   HeYing_<ver>_aarch64.dmg        macOS (Apple Silicon) 版本归档包
 #   HeYing_latest_aarch64.dmg       最新正式版固定别名（仅正式 Release 附带，用于官网无 API 限流兜底直链）
 
@@ -39,12 +39,12 @@ jobs:
         id: ver
         run: |
           set -euo pipefail
-          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Resources/Info.plist)"
           if [[ "${{ github.event_name }}" == "push" ]]; then
             TAG_VER="${GITHUB_REF_NAME#v}"
             echo "tag=$TAG_VER Info.plist=$PLIST_VER"
             if [[ "$TAG_VER" != "$PLIST_VER" ]]; then
-              echo "::error::版本号不一致：tag=$TAG_VER，Resources/Info.plist=$PLIST_VER。请先执行 scripts/bump-version.sh 对齐版本号。"
+              echo "::error::版本号不一致：tag=$TAG_VER，macos/Resources/Info.plist=$PLIST_VER。请先执行 macos/scripts/bump-version.sh 对齐版本号。"
               exit 1
             fi
             VERSION="$TAG_VER"
@@ -65,6 +65,7 @@ jobs:
         run: brew install lua
 
       - name: Run unit tests
+        working-directory: macos
         run: |
           set -euo pipefail
           swift test --filter HeYingCoreTests
@@ -73,6 +74,7 @@ jobs:
           done
 
       - name: Build & package DMG
+        working-directory: macos
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           HEYING_CODESIGN_P12_BASE64: ${{ secrets.HEYING_CODESIGN_P12_BASE64 }}
@@ -86,9 +88,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          cp "dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_${VERSION}_aarch64.dmg"
+          cp "macos/dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_${VERSION}_aarch64.dmg"
           if [[ "$IS_PRERELEASE" != "true" ]]; then
-            cp "dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_latest_aarch64.dmg"
+            cp "macos/dist/HeYing_${VERSION}_aarch64.dmg" "release-assets/HeYing_latest_aarch64.dmg"
           fi
           ls -lh release-assets
 

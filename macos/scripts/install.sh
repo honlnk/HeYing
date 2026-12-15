@@ -2,8 +2,8 @@
 # 鹤影（HeYing）macOS 一键安装脚本
 #
 # 用法：
-#   curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/scripts/install.sh | sh -s 0.1.0
+#   curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/honlnk/HeYing/main/macos/scripts/install.sh | sh -s 0.1.0
 #
 # 原理：命令行 curl 下载的文件不带 com.apple.quarantine 隔离属性，
 # Gatekeeper 不会拦截未签名应用，可实现零警告快速安装。
