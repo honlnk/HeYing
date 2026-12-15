@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>鹤影 · HeYing — 专为 macOS 打造的小鹤双拼按需练习助手</title>
-  <meta name="description" content="鹤影（HeYing）是专为 macOS 14+ 打造的按需唤起小鹤双拼练习助手。常驻菜单栏、卡顿自动浮现键位、拖拽晃动即关、支持鼠须管可选联动、纯本地零联网。" />
+  <title>鹤影 · HeYing — 小鹤双拼按需练习助手（macOS · Android）</title>
+  <meta name="description" content="鹤影（HeYing）是支持 macOS 14+ 与 Android 7.0+ 的小鹤双拼按需练习助手。macOS 菜单栏常驻、卡顿自动浮现键位、支持鼠须管可选联动；Android 轻量悬浮 26 键位面板、拖动定位、双击即关；双端纯本地零联网。" />
   <link rel="icon" type="image/png" href="assets/AppIcon-1024.png" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -19,6 +19,7 @@
       <nav class="nav">
         <a href="#preview">界面预览</a>
         <a href="#features">核心特性</a>
+        <a href="#android">Android 版</a>
         <a href="#install-guide">安装说明</a>
         <a href="https://github.com/honlnk/HeYing" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
@@ -30,12 +31,12 @@
       <div class="container hero-inner">
         <img class="hero-icon" src="assets/AppIcon-1024.png" alt="鹤影应用图标" width="84" height="84" />
         <h1>鹤影 · HeYing</h1>
-        <p class="hero-tagline">专为 macOS 打造的按需唤起小鹤双拼练习助手</p>
-        <p class="hero-sub">常驻菜单栏 · 卡顿自动浮现键位 · 拖拽晃动即关 · 纯本地零联网</p>
+        <p class="hero-tagline">按需唤起的小鹤双拼练习助手</p>
+        <p class="hero-sub">macOS 完整版（卡顿提示 · 菜单栏常驻）· Android 轻量版（悬浮键位图 · 双击即关）· 纯本地零联网</p>
 
         <div class="badges" aria-label="系统要求与特性">
-          <span class="badge">macOS 14+</span>
-          <span class="badge">Apple Silicon</span>
+          <span class="badge">macOS 14+ · Apple Silicon</span>
+          <span class="badge">Android 7.0+</span>
           <span class="badge">纯本地零联网</span>
           <span class="badge">鼠须管可选联动</span>
         </div>
@@ -55,6 +56,18 @@
               <span id="download-label">下载 macOS 最新版</span>
             </a>
             <a
+              id="download-android-btn"
+              class="btn-secondary btn-android"
+              href="https://github.com/honlnk/HeYing/releases/latest/download/HeYing_latest_android.apk"
+            >
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" y1="15" x2="12" y2="3" />
+              </svg>
+              <span id="download-android-label">下载 Android 版</span>
+            </a>
+            <a
               id="releases-link"
               class="btn-secondary"
               href="https://github.com/honlnk/HeYing/releases"
@@ -65,7 +78,7 @@
             </a>
           </div>
           <p id="release-meta" class="release-meta">
-            Apple Silicon（M1 / M2 / M3 / M4）· 自动获取最新正式版 DMG
+            macOS Apple Silicon（DMG）· Android 7.0+（APK）· 自动获取最新正式版
           </p>
 
           <div class="cli-card">
@@ -82,7 +95,7 @@
 
         <figure class="hero-demo">
           <img src="assets/demo-stutter-hint.gif" alt="鹤影键位面板卡顿提示动态演示" loading="eager" />
-          <figcaption>键位面板「卡顿提示」模式：流畅输入时只显示简洁字母；停顿忘键时自动浮现小鹤双拼声韵母布局，音节完成后自动隐去。</figcaption>
+          <figcaption>macOS 键位面板「卡顿提示」模式：流畅输入时只显示简洁字母；停顿忘键时自动浮现小鹤双拼声韵母布局，音节完成后自动隐去。</figcaption>
         </figure>
       </div>
     </section>
@@ -91,7 +104,7 @@
       <div class="container">
         <div class="section-head">
           <h2>两级面板，按需切换</h2>
-          <p>日常查键用紧凑的键位面板，系统练习切到完整面板，随时切换不中断输入历史。</p>
+          <p>macOS 版提供两种面板：日常查键用紧凑的键位面板，系统练习切到完整面板，随时切换不中断输入历史。</p>
         </div>
 
         <figure class="demo-wide">
@@ -156,16 +169,40 @@
       </div>
     </section>
 
-    <section class="section" id="install-guide">
+    <section class="section" id="android">
+      <div class="container">
+        <div class="section-head">
+          <h2>Android 轻量版 · 随手浮现键位图</h2>
+          <p>与 macOS 共享同一份小鹤双拼键位数据，在手机上打字忘键时一秒唤出，查完双击即关。</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>悬浮 26 键位面板</h3>
+            <p>原汁原味还原小鹤双拼声韵母布局，悬浮在任意应用上方且不抢占输入焦点，自动跟随系统浅色 / 深色模式。</p>
+          </article>
+          <article class="feature-card">
+            <h3>顺手拖动，双击即关</h3>
+            <p>无多余标题栏，按帧节流丝滑拖动定位并自动防出界；用完在面板任意位置双击即可关闭，干脆利落。</p>
+          </article>
+          <article class="feature-card">
+            <h3>侧边栏直开，权限极简</h3>
+            <p>支持主页面管理状态，也支持从系统侧边栏（如 OriginOS 侧边栏）一键直开面板。纯本地零联网，仅申请「悬浮窗」权限。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="install-guide">
       <div class="container">
         <div class="section-head">
           <h2>安装与首次打开说明</h2>
-          <p>鹤影采用开源免签名分发，未经过 Apple 开发者公证，按下方步骤即可放心使用。</p>
+          <p>鹤影为开源免费软件，双端均不经过应用商店分发，按下方步骤即可放心使用。</p>
         </div>
 
         <div class="guide-grid">
           <article class="guide-card">
-            <h3>1. 浏览器下载 DMG 后提示「无法验证开发者」</h3>
+            <h3>1. macOS：浏览器下载 DMG 后提示「无法验证开发者」</h3>
             <p>推荐使用页面顶部的<strong>终端一键安装命令</strong>，可跳过隔离提示直接安装。如果通过浏览器下载 DMG 并拖入「应用程序」，首次打开被 Gatekeeper 拦截时，任选其一放行：</p>
             <ol>
               <li>打开 <strong>系统设置</strong> → <strong>隐私与安全性</strong> → 下拉至「安全性」一节 → 点击鹤影旁的「<strong>仍要打开</strong>」；</li>
@@ -176,9 +213,15 @@
           </article>
 
           <article class="guide-card">
-            <h3>2. 首次启动授权「输入监控」</h3>
+            <h3>2. macOS：首次启动授权「输入监控」</h3>
             <p>鹤影只需系统「输入监控」权限即可在面板显示期间观察按键，不需要「辅助功能」或「录屏」权限。首次启动后按引导页点击授权，无需重启即可生效。</p>
             <p class="guide-muted">如使用鼠须管（Squirrel），可在设置页「Rime」中一键安装内存盘联动插件并重新部署。</p>
+          </article>
+
+          <article class="guide-card guide-card-wide">
+            <h3>3. Android：安装 APK 与授予悬浮窗权限</h3>
+            <p>下载页面顶部的 <code>HeYing_*_android.apk</code> 并允许系统安装未知来源应用。首次打开后按主页面引导开启「<strong>显示在其他应用上层</strong>（悬浮窗）」权限即可使用。</p>
+            <p class="guide-muted">提示：将鹤影添加到手机的侧边栏快捷应用（如 vivo / OriginOS 侧边栏），授权后从侧边栏点击即可直接弹出悬浮键位图，无需先打开主页面；双击面板任意位置关闭。</p>
           </article>
         </div>
       </div>
@@ -187,7 +230,7 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <p>鹤影 · HeYing — 纯本地 macOS 小鹤双拼练习助手</p>
+      <p>鹤影 · HeYing — 纯本地小鹤双拼练习助手（macOS · Android）</p>
       <div class="footer-links">
         <a href="https://github.com/honlnk/HeYing" target="_blank" rel="noopener noreferrer">GitHub 源码</a>
         <a href="https://github.com/honlnk/HeYing/releases" target="_blank" rel="noopener noreferrer">全部版本</a>

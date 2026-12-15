@@ -1,10 +1,13 @@
 (() => {
   const REPO = 'honlnk/HeYing';
   const LATEST_API = `https://api.github.com/repos/${REPO}/releases/latest`;
-  const FALLBACK_URL = `https://github.com/${REPO}/releases/latest/download/HeYing_latest_aarch64.dmg`;
+  const FALLBACK_MAC_URL = `https://github.com/${REPO}/releases/latest/download/HeYing_latest_aarch64.dmg`;
+  const FALLBACK_ANDROID_URL = `https://github.com/${REPO}/releases/latest/download/HeYing_latest_android.apk`;
 
   const downloadBtn = document.getElementById('download-btn');
   const downloadLabel = document.getElementById('download-label');
+  const downloadAndroidBtn = document.getElementById('download-android-btn');
+  const downloadAndroidLabel = document.getElementById('download-android-label');
   const releaseMeta = document.getElementById('release-meta');
   const copyBtn = document.getElementById('copy-cmd-btn');
   const installCmd = document.getElementById('install-cmd');
@@ -35,7 +38,7 @@
       const version = tag.replace(/^v/, '');
       const assets = Array.isArray(release.assets) ? release.assets : [];
 
-      // 优先选择带版本号的 aarch64.dmg（下载后文件名清晰），找不到再回退到固定别名
+      // macOS: 优先选择带版本号的 aarch64.dmg（下载后文件名清晰），找不到再回退到固定别名
       const versionedDmg = assets.find(
         (a) =>
           typeof a.name === 'string' &&
@@ -43,25 +46,53 @@
           a.name !== 'HeYing_latest_aarch64.dmg'
       );
       const latestDmg = assets.find((a) => a.name === 'HeYing_latest_aarch64.dmg');
-      const target = versionedDmg || latestDmg;
+      const macTarget = versionedDmg || latestDmg;
 
-      if (target && target.browser_download_url) {
-        downloadBtn.href = target.browser_download_url;
-      } else {
-        downloadBtn.href = FALLBACK_URL;
-      }
+      downloadBtn.href =
+        macTarget && macTarget.browser_download_url
+          ? macTarget.browser_download_url
+          : FALLBACK_MAC_URL;
 
       if (version) {
         downloadLabel.textContent = `下载 macOS 版 · v${version}`;
       }
 
-      const parts = ['Apple Silicon（arm64）'];
-      if (target && target.size) parts.push(formatSize(target.size));
+      // Android: 优先选择带版本号的 android.apk，找不到再回退到固定别名
+      const versionedApk = assets.find(
+        (a) =>
+          typeof a.name === 'string' &&
+          /^HeYing_.+_android\.apk$/.test(a.name) &&
+          a.name !== 'HeYing_latest_android.apk'
+      );
+      const latestApk = assets.find((a) => a.name === 'HeYing_latest_android.apk');
+      const androidTarget = versionedApk || latestApk;
+
+      if (downloadAndroidBtn && downloadAndroidLabel) {
+        downloadAndroidBtn.href =
+          androidTarget && androidTarget.browser_download_url
+            ? androidTarget.browser_download_url
+            : FALLBACK_ANDROID_URL;
+        if (version) {
+          downloadAndroidLabel.textContent = `下载 Android 版 · v${version}`;
+        }
+      }
+
+      const parts = [];
+      if (macTarget && macTarget.size) {
+        parts.push(`macOS ${formatSize(macTarget.size)}`);
+      } else {
+        parts.push('macOS Apple Silicon');
+      }
+      if (androidTarget && androidTarget.size) {
+        parts.push(`Android ${formatSize(androidTarget.size)}`);
+      } else {
+        parts.push('Android 7.0+');
+      }
       const dateStr = formatDate(release.published_at);
       if (dateStr) parts.push(`发布于 ${dateStr}`);
       releaseMeta.textContent = parts.join(' · ');
     } catch {
-      // 网络受限或 API 限流时静默保留兜底直链（FALLBACK_URL），点击仍可下载最新版
+      // 网络受限或 API 限流时静默保留兜底直链，点击仍可下载最新版
     }
   }
 

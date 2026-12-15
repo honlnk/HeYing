@@ -241,6 +241,10 @@ code {
   transform: translateY(-1px);
 }
 
+.btn-android {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
 .btn-icon {
   width: 18px;
   height: 18px;
@@ -428,6 +432,10 @@ figcaption {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+}
+
+.guide-card-wide {
+  grid-column: 1 / -1;
 }
 
 .guide-card ol {
