@@ -3,7 +3,10 @@
 #   （含 -alpha / -beta / -rc 后缀自动标记为 Pre-release，其余为正式 Release）
 # - workflow_dispatch             → 只跑测试 + 构建 DMG + 上传 workflow artifact（验证用，不碰 Release）
 #
-# 免签名开源分发路线：无需 Apple Developer 证书/公证，仅依赖 GITHUB_TOKEN。
+# 开源免签名分发路线：无需 Apple Developer 证书/公证，仅依赖 GITHUB_TOKEN。
+# 但为了跨版本更新时 TCC「输入监控」授权不失效，CI 会用仓库 secrets 导入与本地一致的
+# 自签名证书（HEYING_CODESIGN_P12_BASE64 / HEYING_CODESIGN_P12_PASSWORD）来签名；
+# 若 secrets 未配置，scripts/build_app.sh 会退回 ad-hoc 并在日志里明确提示。
 #
 # 资产命名契约（官网与 scripts/install.sh 按此解析）：
 #   HeYing_<ver>_aarch64.dmg        macOS (Apple Silicon) 版本归档包
@@ -72,6 +75,8 @@ jobs:
       - name: Build & package DMG
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          HEYING_CODESIGN_P12_BASE64: ${{ secrets.HEYING_CODESIGN_P12_BASE64 }}
+          HEYING_CODESIGN_P12_PASSWORD: ${{ secrets.HEYING_CODESIGN_P12_PASSWORD }}
         run: bash scripts/build_dmg.sh
 
       - name: Collect release assets

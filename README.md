@@ -106,7 +106,7 @@ ditto dist/HeYing.app /Applications/HeYing.app
 open /Applications/HeYing.app
 ```
 
-> 打包脚本会默认查找本机自签名证书 `HeYing Local Code Signing` 进行签名，重打包后可继续复用系统的「输入监控」授权；若本机未配置该证书，会自动退回临时签名（重新打包后需在系统设置里重新勾选权限）。如需自定义签名参数，可通过环境变量指定证书名与钥匙串路径。
+> 打包脚本会默认查找本机自签名证书 `HeYing Local Code Signing` 进行签名，重打包后可继续复用系统的「输入监控」授权；若本机未配置该证书，会自动退回临时签名（重新打包后需在系统设置里重新勾选权限）。如需自定义签名参数，可通过环境变量指定证书名与钥匙串路径。CI 发布时通过仓库 Secrets（`HEYING_CODESIGN_P12_BASE64` 与 `HEYING_CODESIGN_P12_PASSWORD`）导入同一张自签名证书完成签名，因此从官方 Release 升级同样不需要重新授权。
 
 ### 首次使用
 
