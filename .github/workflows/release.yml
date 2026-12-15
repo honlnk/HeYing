@@ -1,16 +1,19 @@
-# HeYing macOS Release:
-# - git push tag vX.Y.Z           → 测试门禁 → 校验版本号 → 构建 arm64 DMG → 发布 GitHub Release
+# HeYing macOS + Android Release:
+# - git push tag vX.Y.Z           → 双端单测门禁 → 校验双端版本号 → 并行构建 macOS DMG & Android APK → 发布 GitHub Release
 #   （含 -alpha / -beta / -rc 后缀自动标记为 Pre-release，其余为正式 Release）
-# - workflow_dispatch             → 只跑测试 + 构建 DMG + 上传 workflow artifact（验证用，不碰 Release）
+# - workflow_dispatch             → 只跑双端测试 + 构建产物 + 上传 workflow artifact（验证用，不碰 Release）
 #
-# 开源免签名分发路线：无需 Apple Developer 证书/公证，仅依赖 GITHUB_TOKEN。
-# 但为了跨版本更新时 TCC「输入监控」授权不失效，CI 会用仓库 secrets 导入与本地一致的
-# 自签名证书（HEYING_CODESIGN_P12_BASE64 / HEYING_CODESIGN_P12_PASSWORD）来签名；
-# 若 secrets 未配置，macos/scripts/build_app.sh 会退回 ad-hoc 并在日志里明确提示。
+# 签名策略（仓库内不保存任何密钥材料）：
+# - macOS：开源免签名分发路线，CI 使用自签名证书（HEYING_CODESIGN_P12_BASE64 / HEYING_CODESIGN_P12_PASSWORD）
+#   保证跨版本升级 TCC「输入监控」授权不失效；未配置 secrets 时退回 ad-hoc。
+# - Android：与 MDOpener 一致的 PKCS12 keystore 约定（ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+#   ANDROID_KEY_ALIAS），保证跨版本可覆盖安装；未配置 secrets 时退回 debug 签名并在日志里提示。
 #
 # 资产命名契约（官网与 macos/scripts/install.sh 按此解析）：
 #   HeYing_<ver>_aarch64.dmg        macOS (Apple Silicon) 版本归档包
-#   HeYing_latest_aarch64.dmg       最新正式版固定别名（仅正式 Release 附带，用于官网无 API 限流兜底直链）
+#   HeYing_latest_aarch64.dmg       macOS 最新正式版固定别名（仅正式 Release 附带）
+#   HeYing_<ver>_android.apk        Android (7.0+) 版本归档包
+#   HeYing_latest_android.apk       Android 最新正式版固定别名（仅正式 Release 附带）
 
 name: Release
 
@@ -28,9 +31,12 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Test, Build & Release macOS (arm64)
+  build-macos:
+    name: Test & Build macOS (arm64)
     runs-on: macos-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -44,7 +50,7 @@ jobs:
             TAG_VER="${GITHUB_REF_NAME#v}"
             echo "tag=$TAG_VER Info.plist=$PLIST_VER"
             if [[ "$TAG_VER" != "$PLIST_VER" ]]; then
-              echo "::error::版本号不一致：tag=$TAG_VER，macos/Resources/Info.plist=$PLIST_VER。请先执行 macos/scripts/bump-version.sh 对齐版本号。"
+              echo "::error::macOS 版本号不一致：tag=$TAG_VER，macos/Resources/Info.plist=$PLIST_VER。请先执行 macos/scripts/bump-version.sh 对齐版本号。"
               exit 1
             fi
             VERSION="$TAG_VER"
@@ -81,7 +87,7 @@ jobs:
           HEYING_CODESIGN_P12_PASSWORD: ${{ secrets.HEYING_CODESIGN_P12_PASSWORD }}
         run: bash scripts/build_dmg.sh
 
-      - name: Collect release assets
+      - name: Collect macOS release assets
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           IS_PRERELEASE: ${{ steps.ver.outputs.is_prerelease }}
@@ -94,9 +100,134 @@ jobs:
           fi
           ls -lh release-assets
 
-      - name: Render release notes
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-macos
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  build-android:
+    name: Test & Build Android (APK)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve & verify version
+        id: ver
+        run: |
+          set -euo pipefail
+          GRADLE_VER="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          if [[ -z "$GRADLE_VER" ]]; then
+            echo "::error::无法从 android/app/build.gradle.kts 解析 versionName"
+            exit 1
+          fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            echo "tag=$TAG_VER build.gradle.kts=$GRADLE_VER"
+            if [[ "$TAG_VER" != "$GRADLE_VER" ]]; then
+              echo "::error::Android 版本号不一致：tag=$TAG_VER，android/app/build.gradle.kts=$GRADLE_VER。请先执行 macos/scripts/bump-version.sh 对齐版本号。"
+              exit 1
+            fi
+            VERSION="$TAG_VER"
+          else
+            VERSION="$GRADLE_VER"
+          fi
+
+          if [[ "$VERSION" =~ -(alpha|beta|rc) ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_BASE64}" && -n "${KEYSTORE_PASSWORD}" && -n "${KEY_ALIAS}" ]]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/heying-release.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/heying-release.keystore" >> "$GITHUB_ENV"
+            echo "已解码 Android 发布签名 keystore"
+          else
+            echo "::warning::未配置完整的 ANDROID_KEYSTORE_* secrets，release APK 将回退 debug 签名（后续切换正式签名需卸载重装）。"
+          fi
+
+      - name: Run unit tests & build release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Collect Android release assets
         env:
           VERSION: ${{ steps.ver.outputs.version }}
+          IS_PRERELEASE: ${{ steps.ver.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$APK_PATH" ]]; then
+            echo "::error::未找到构建产物 $APK_PATH"
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$APK_PATH" "release-assets/HeYing_${VERSION}_android.apk"
+          if [[ "$IS_PRERELEASE" != "true" ]]; then
+            cp "$APK_PATH" "release-assets/HeYing_latest_android.apk"
+          fi
+          ls -lh release-assets
+
+      - name: Upload Android release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-android
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-macos, build-android]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download all release assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: List collected assets
+        run: ls -lh release-assets
+
+      - name: Render release notes
+        env:
+          VERSION: ${{ needs.build-macos.outputs.version }}
         run: |
           set -euo pipefail
           sed "s/{{VERSION}}/${VERSION}/g" .github/release-notes.md > /tmp/release-notes.md
@@ -105,8 +236,8 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          IS_PRERELEASE: ${{ steps.ver.outputs.is_prerelease }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build-macos.outputs.is_prerelease }}
         run: |
           set -euo pipefail
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
@@ -123,10 +254,10 @@ jobs:
           fi
           gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
 
-      - name: Upload workflow artifact (manual run)
+      - name: Upload combined workflow artifact (manual run)
         if: github.event_name != 'push'
         uses: actions/upload-artifact@v7
         with:
-          name: HeYing-${{ steps.ver.outputs.version }}-macos-arm64
+          name: HeYing-${{ needs.build-macos.outputs.version }}-all
           path: release-assets/*
           retention-days: 7
