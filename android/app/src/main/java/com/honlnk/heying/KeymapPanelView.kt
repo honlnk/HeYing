@@ -14,16 +14,17 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import kotlin.math.abs
 
-/** 触摸结果：主界面据此触发关闭或拖动窗口。 */
+/** 触摸结果：主界面据此触发关闭或拖动窗口。拖动坐标一律用屏幕坐标（rawX/rawY），避免窗口移动后本地坐标回流造成抖动。 */
 interface KeymapPanelCallbacks {
     fun onRequestClose()
-    fun onDrag(dx: Float, dy: Float)
+    fun onDragStart(rawX: Float, rawY: Float)
+    fun onDragTo(rawX: Float, rawY: Float)
     fun onDragEnd()
 }
 
 /**
- * 悬浮键位面板本体：背景、键盘底板、26 个键面和右上角关闭按钮全部在此自绘。
- * 只读展示，不接收任何输入内容；点击键位不产生动作。
+ * 悬浮键位面板本体：背景、键盘底板与 26 个键面全部在此自绘。
+ * 只读展示，不接收任何输入内容；单击无动作，双击面板任意位置关闭，按住拖动移动面板。
  */
 @SuppressLint("ViewConstructor")
 class KeymapPanelView(
@@ -42,9 +43,6 @@ class KeymapPanelView(
     private val rightTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
     private val rect = RectF()
 
-    private val closeTint = palette.textSecondary.argb()
-    private val closePressedFill = palette.accent.argb(0.14f)
-    private val panelFill = palette.background.argb()
     private val panelBorder = palette.borderArgb
     private val keyboardFill = palette.surfaceArgb
     private val keyboardBorder = palette.keyboardBorderArgb
@@ -68,21 +66,16 @@ class KeymapPanelView(
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
         textAlign = Paint.Align.CENTER
     }
-    private val closePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = closeTint
-        strokeWidth = 1.8f * density
-        strokeCap = Paint.Cap.ROUND
-        style = Paint.Style.STROKE
-    }
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
-    private var lastX = 0f
-    private var lastY = 0f
+    private val doubleTapTracker = DoubleTapTracker(
+        ViewConfiguration.getDoubleTapTimeout().toLong(),
+        ViewConfiguration.get(context).scaledDoubleTapSlop.toFloat()
+    )
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var dragging = false
-    private var downInClose = false
-    private var closePressed = false
 
     init {
         setWillNotDraw(false)
@@ -98,7 +91,6 @@ class KeymapPanelView(
     override fun onDraw(canvas: Canvas) {
         drawPanelBackground(canvas)
         drawKeyboard(canvas)
-        drawCloseButton(canvas)
     }
 
     private fun drawPanelBackground(canvas: Canvas) {
@@ -178,84 +170,78 @@ class KeymapPanelView(
         }
     }
 
-    private fun drawCloseButton(canvas: Canvas) {
-        val close = layout.closeRect()
-        val centerX = (close.left + close.right) / 2f
-        val centerY = (close.top + close.bottom) / 2f
-
-        if (closePressed) {
-            val radius = layout.closeButtonSize * 0.38f
-            fillPaint.color = closePressedFill
-            canvas.drawCircle(centerX, centerY, radius, fillPaint)
-        }
-
-        val half = layout.closeIconSize / 2f
-        canvas.drawLine(centerX - half, centerY - half, centerX + half, centerY + half, closePaint)
-        canvas.drawLine(centerX + half, centerY - half, centerX - half, centerY + half, closePaint)
-    }
-
     private fun roundRect(left: Float, top: Float, right: Float, bottom: Float, radius: Float) {
         rect.set(left, top, right, bottom)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = event.x
-        val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = x
-                downY = y
-                lastX = x
-                lastY = y
+                activePointerId = event.getPointerId(0)
+                downRawX = event.rawX
+                downRawY = event.rawY
                 dragging = false
-                downInClose = layout.closeRect().contains(x, y)
-                closePressed = downInClose
-                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // 拖动中的主指针抬起时结束拖动，避免后续事件切换到其他手指导致跳变。
+                if (event.getPointerId(event.actionIndex) == activePointerId) {
+                    if (dragging) callbacks.onDragEnd()
+                    resetGesture()
+                }
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val totalDx = x - downX
-                val totalDy = y - downY
-                if (!dragging && !downInClose && (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop)) {
-                    dragging = true
-                    lastX = x
-                    lastY = y
-                    closePressed = false
-                    invalidate()
-                    callbacks.onDrag(0f, 0f) // 确保位置初始化一致
+                if (dragging) {
+                    callbacks.onDragTo(event.rawX, event.rawY)
                     return true
                 }
-                if (dragging) {
-                    callbacks.onDrag(x - lastX, y - lastY)
-                    lastX = x
-                    lastY = y
+                if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                    val rawDx = event.rawX - downRawX
+                    val rawDy = event.rawY - downRawY
+                    if (abs(rawDx) > touchSlop || abs(rawDy) > touchSlop) {
+                        dragging = true
+                        doubleTapTracker.reset()
+                        // 以越过 touch slop 时的手指位置为拖动锚点，避免面板起拖时跳一格。
+                        callbacks.onDragStart(event.rawX, event.rawY)
+                        callbacks.onDragTo(event.rawX, event.rawY)
+                    }
                 }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val wasClose = downInClose && !dragging && layout.closeRect().contains(x, y)
-                if (dragging) callbacks.onDragEnd()
-                dragging = false
-                downInClose = false
-                if (closePressed) {
-                    closePressed = false
-                    invalidate()
+                if (dragging) {
+                    callbacks.onDragTo(event.rawX, event.rawY)
+                    callbacks.onDragEnd()
+                    resetGesture()
+                    return true
                 }
-                if (wasClose) callbacks.onRequestClose()
+                val isTap = activePointerId != MotionEvent.INVALID_POINTER_ID &&
+                    abs(event.rawX - downRawX) <= touchSlop &&
+                    abs(event.rawY - downRawY) <= touchSlop
+                if (isTap) {
+                    if (doubleTapTracker.onTap(event.eventTime, event.rawX, event.rawY)) {
+                        callbacks.onRequestClose()
+                    }
+                } else {
+                    doubleTapTracker.reset()
+                }
+                resetGesture()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (dragging) callbacks.onDragEnd()
-                dragging = false
-                downInClose = false
-                if (closePressed) {
-                    closePressed = false
-                    invalidate()
-                }
+                doubleTapTracker.reset()
+                resetGesture()
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun resetGesture() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        dragging = false
     }
 }

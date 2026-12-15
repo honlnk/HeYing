@@ -10,5 +10,4 @@
     <string name="notification_text">点按通知中的「关闭」可收起面板</string>
     <string name="notification_action_close">关闭</string>
     <string name="panel_content_description">小鹤双拼键位面板</string>
-    <string name="close_content_description">关闭键位面板</string>
 </resources>

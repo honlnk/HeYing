@@ -30,4 +30,29 @@ class OverlayBoundsTest {
         assertEquals(0, x)
         assertEquals(60, y)
     }
+
+    @Test
+    fun draggingUsesAbsoluteScreenDelta() {
+        // 起拖窗口在 (43, 940)，起拖手指在 (500, 1200)，手指移到 (600, 1100) → 窗口平移 (+100, -100)
+        val (x, y) = OverlayBounds.draggedPosition(
+            startWindowX = 43, startWindowY = 940,
+            startRawX = 500f, startRawY = 1200f,
+            rawX = 600f, rawY = 1100f,
+            panelWidth = 472, panelHeight = 284, bounds = bounds
+        )
+        assertEquals(143, x)
+        assertEquals(840, y)
+    }
+
+    @Test
+    fun draggingClampsToAvailableBounds() {
+        val (x, y) = OverlayBounds.draggedPosition(
+            startWindowX = 43, startWindowY = 940,
+            startRawX = 500f, startRawY = 1200f,
+            rawX = -5000f, rawY = 9000f,
+            panelWidth = 472, panelHeight = 284, bounds = bounds
+        )
+        assertEquals(0, x)
+        assertEquals(2340 - 284, y)
+    }
 }

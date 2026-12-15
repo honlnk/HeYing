@@ -12,7 +12,7 @@ data class KeyRect(val left: Float, val top: Float, val right: Float, val bottom
 
 /**
  * 悬浮键位面板的尺寸布局。基准尺寸与 macOS `KeymapPanelLayout` / `KeyFaceGeometry` 一致，
- * 整体按 `scale` 等比缩放；顶部栏固定 36dp 以容纳足够大的关闭触控区。
+ * 整体按 `scale` 等比缩放；面板只包含键盘与四周内边距，无顶部按钮栏。
  */
 class KeymapLayout(
     val scale: Float,
@@ -26,7 +26,6 @@ class KeymapLayout(
     val keyPitch: Float = KEY_PITCH_DP * scale * density
     val keyboardPadding: Float = KEYBOARD_PADDING_DP * scale * density
     val panelPadding: Float = PANEL_PADDING_DP * scale * density
-    val topBarHeight: Float = TOP_BAR_DP * density
     val cornerRadius: Float = CORNER_RADIUS_DP * scale * density
     val keyCornerRadius: Float = KEY_CORNER_RADIUS_DP * scale * density
 
@@ -40,9 +39,6 @@ class KeymapLayout(
     val singleFinalSize: Float = max(10.5f, 20f * scale) * density
     val doubleFinalSize: Float = max(8.5f, 14.5f * scale) * density
 
-    val closeButtonSize: Float = CLOSE_BUTTON_DP * density
-    val closeIconSize: Float = 13f * density
-
     val totalUnits: Float = rows.indices.maxOfOrNull { rowInsets[it] + rows[it].length } ?: 0f
     val keyboardWidth: Float =
         (totalUnits * KEY_PITCH_DP - KEY_SPACING_DP + 2f * KEYBOARD_PADDING_DP) * scale * density
@@ -50,31 +46,23 @@ class KeymapLayout(
         (rows.size * (KEY_HEIGHT_DP + KEY_SPACING_DP) - KEY_SPACING_DP + 2f * KEYBOARD_PADDING_DP) * scale * density
 
     val panelWidth: Float = keyboardWidth + 2f * panelPadding
-    val panelHeight: Float = topBarHeight + keyboardHeight + 2f * panelPadding
+    val panelHeight: Float = keyboardHeight + 2f * panelPadding
 
     val panelWidthPx: Int = panelWidth.toInt()
     val panelHeightPx: Int = panelHeight.toInt()
 
     fun keyboardRect(): KeyRect = KeyRect(
         left = panelPadding,
-        top = panelPadding + topBarHeight,
+        top = panelPadding,
         right = panelPadding + keyboardWidth,
-        bottom = panelPadding + topBarHeight + keyboardHeight
+        bottom = panelPadding + keyboardHeight
     )
 
     fun keyRect(row: Int, column: Int): KeyRect {
         val inset = if (row in rowInsets.indices) rowInsets[row] else 0f
         val x = panelPadding + keyboardPadding + (inset + column) * keyPitch
-        val y = panelPadding + topBarHeight + keyboardPadding + row * (keyHeight + keySpacing)
+        val y = panelPadding + keyboardPadding + row * (keyHeight + keySpacing)
         return KeyRect(x, y, x + keyWidth, y + keyHeight)
-    }
-
-    /** 右上角关闭按钮的触控区域（固定 36dp，不随 scale 缩小）。 */
-    fun closeRect(): KeyRect {
-        val right = panelWidth - panelPadding
-        val left = right - closeButtonSize
-        val top = panelPadding
-        return KeyRect(left, top, right, top + closeButtonSize)
     }
 
     companion object {
@@ -87,8 +75,6 @@ class KeymapLayout(
         const val PANEL_PADDING_DP = 12f
         const val CORNER_RADIUS_DP = 18f
         const val KEY_CORNER_RADIUS_DP = 7.2f
-        const val TOP_BAR_DP = 36f
-        const val CLOSE_BUTTON_DP = 36f
         const val MAX_SCALE = 1.3f
         const val MIN_SCALE = 0.35f
         const val WIDTH_FRACTION = 0.92f

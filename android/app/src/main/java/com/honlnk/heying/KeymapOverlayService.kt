@@ -13,9 +13,9 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.WindowManager
-import kotlin.math.roundToInt
 
 /**
  * 承载悬浮键位面板的前台服务。
@@ -33,12 +33,26 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
     private var panelX = 0
     private var panelY = 0
     private var hasPosition = false
-    private var lastDragX = 0
-    private var lastDragY = 0
+    private var availableBounds = Bounds(0, 0, 1, 1)
+
+    private lateinit var choreographer: Choreographer
+    private var dragStartWindowX = 0
+    private var dragStartWindowY = 0
+    private var dragStartRawX = 0f
+    private var dragStartRawY = 0f
+    private var pendingRawX: Float? = null
+    private var pendingRawY: Float? = null
+    private var frameScheduled = false
+
+    private val frameCallback = Choreographer.FrameCallback {
+        frameScheduled = false
+        applyPendingDrag()
+    }
 
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        choreographer = Choreographer.getInstance()
         data = KeymapAssets.load(assets)
         startForegroundCompat()
         showPanelIfNeeded()
@@ -74,14 +88,14 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
             return
         }
         val palette = Theme.palette(this)
-        val displayWidth = currentDisplayBounds().width
-        val scale = KeymapLayout.computeScale(displayWidth, resources.displayMetrics.density)
+        val bounds = currentDisplayBounds()
+        availableBounds = bounds
+        val scale = KeymapLayout.computeScale(bounds.width, resources.displayMetrics.density)
         if (panelView != null && palette == currentPalette && scale == currentScale) {
             return
         }
         removePanelView()
 
-        val bounds = currentDisplayBounds()
         val layout = KeymapLayout(scale, resources.displayMetrics.density, data.rows, data.rowInsets)
         val view = KeymapPanelView(this, data, layout, palette, this)
         val params = WindowManager.LayoutParams(
@@ -90,7 +104,8 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -129,6 +144,7 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
     }
 
     private fun removePanelView() {
+        cancelPendingDrag()
         panelView?.let { view ->
             try {
                 windowManager.removeView(view)
@@ -150,18 +166,49 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
         stopSelf()
     }
 
-    override fun onDrag(dx: Float, dy: Float) {
+    override fun onDragStart(rawX: Float, rawY: Float) {
         val params = layoutParams ?: return
-        if (dx == 0f && dy == 0f) {
-            lastDragX = params.x
-            lastDragY = params.y
-            return
+        // 起拖时刷新一次可用边界，拖动过程中不再逐帧查询系统服务。
+        availableBounds = currentDisplayBounds()
+        dragStartWindowX = params.x
+        dragStartWindowY = params.y
+        dragStartRawX = rawX
+        dragStartRawY = rawY
+        pendingRawX = null
+        pendingRawY = null
+    }
+
+    override fun onDragTo(rawX: Float, rawY: Float) {
+        if (layoutParams == null) return
+        pendingRawX = rawX
+        pendingRawY = rawY
+        // 按显示帧节流：触摸采样率高于刷新率时，每帧只向 WindowManager 提交一次位置。
+        if (!frameScheduled) {
+            frameScheduled = true
+            choreographer.postFrameCallback(frameCallback)
         }
-        val bounds = currentDisplayBounds()
+    }
+
+    override fun onDragEnd() {
+        // 抬手/取消时立即落位，避免最后一帧位置丢失。
+        if (frameScheduled) {
+            choreographer.removeFrameCallback(frameCallback)
+            frameScheduled = false
+        }
+        applyPendingDrag()
+    }
+
+    private fun applyPendingDrag() {
+        val params = layoutParams ?: return
         val view = panelView ?: return
-        val (x, y) = OverlayBounds.clamp(
-            params.x + dx.roundToInt(), params.y + dy.roundToInt(),
-            view.layout.panelWidthPx, view.layout.panelHeightPx, bounds
+        val rawX = pendingRawX ?: return
+        val rawY = pendingRawY ?: return
+        pendingRawX = null
+        pendingRawY = null
+        // 以起拖时的窗口位置 + 手指绝对屏幕坐标位移计算目标位置，避免逐帧取整误差与坐标回流。
+        val (x, y) = OverlayBounds.draggedPosition(
+            dragStartWindowX, dragStartWindowY, dragStartRawX, dragStartRawY, rawX, rawY,
+            view.layout.panelWidthPx, view.layout.panelHeightPx, availableBounds
         )
         if (x == params.x && y == params.y) return
         params.x = x
@@ -175,8 +222,13 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
         }
     }
 
-    override fun onDragEnd() {
-        // 位置已在 panelX/panelY 中记住，无需额外动作。
+    private fun cancelPendingDrag() {
+        pendingRawX = null
+        pendingRawY = null
+        if (frameScheduled && ::choreographer.isInitialized) {
+            choreographer.removeFrameCallback(frameCallback)
+        }
+        frameScheduled = false
     }
 
     /** 当前可用显示区域（扣除系统栏与刘海安全区）。 */

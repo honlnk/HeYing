@@ -24,11 +24,11 @@
 | Android 包名 / 应用名 | `com.honlnk.heying`；启动器与侧边栏显示名「鹤影」 | 沿用 `com.honlnk.*` 命名约定 |
 | Android 入口形态 | 透明无界面的 `MainActivity`（导出 `MAIN`/`LAUNCHER`），作为侧边栏普通应用入口与桌面图标入口；启动后立即尝试显示悬浮面板并 `finish()` | 依赖 hontrans vivo 调研：侧边栏普通入口只能启动默认主入口 |
 | 悬浮面板实现 | 前台服务（`foregroundServiceType="specialUse"`）通过公开 `TYPE_APPLICATION_OVERLAY` 窗口承载自定义绘制面板；通知提供「关闭面板」动作 | 公开 API，不依赖 vivo 特权能力 |
-| 关闭交互 | 面板右上角「✕」按钮；点击后移除悬浮窗并停止服务 | 用户已确认 |
-| 拖动与位置 | 面板任意非关闭按钮区域按住拖动；本次服务存活期间记住拖动位置；在可用屏幕区域内夹取，不越界；关闭后再次打开回到默认位置 | 用户已确认「大面板可拖动」+ 会话内记忆 |
+| 关闭交互 | **双击面板任意位置关闭**（系统双击超时与双击位移容差内）；通知「关闭」动作同样可关闭。关闭后移除悬浮窗并停止服务 | 用户反馈 ✕ 按钮太大影响观感，改为双击关闭（2026-12-15 变更） |
+| 拖动与位置 | 面板任意区域按住拖动；本次服务存活期间记住拖动位置；在可用屏幕区域内夹取，不越界；关闭后再次打开回到默认位置 | 用户已确认「大面板可拖动」+ 会话内记忆 |
 | 尺寸与默认位置 | 默认宽度为屏幕宽度的 92%（按基准宽 598dp 等比缩放，缩放上限 1.3）；水平、垂直居中；26 键 3 行，行缩进与 macOS 一致 | 用户已确认（92% 宽、三行 26 键） |
 | 主题 | 跟随系统深浅色，不提供应用内设置页；系统主题切换（含屏幕旋转等配置变更）时实时重绘 | 用户已确认 |
-| 面板内容 | 不显示 macOS 的顶部摘要行、状态条、历史卡片或任何额外按钮，仅「顶部栏（右侧 ✕） + 26 键键位键盘」；键面为「角标字母 + 声母行（蓝）+ 韵母标注（橙）」常驻显示，不区分击键相位 | 用户要求「macOS 常驻提示简单版键盘布局，不需要更多操作」；无输入监听故无相位，声韵母都用主色保证查阅清晰 |
+| 面板内容 | 不显示 macOS 的顶部摘要行、状态条、历史卡片或任何额外按钮，仅「26 键键位键盘」（无顶部栏、无关闭按钮）；键面为「角标字母 + 声母行（蓝）+ 韵母标注（橙）」常驻显示，不区分击键相位 | 用户要求「macOS 常驻提示简单版键盘布局，不需要更多操作」；无输入监听故无相位，声韵母都用主色保证查阅清晰；2026-12-15 按反馈移除 ✕ 与顶部栏，改为双击关闭 |
 | 权限缺失时 | 透明 `MainActivity` 内展示极简授权引导卡片（说明用途 +「去授权」按钮 +「关闭」），跳转系统「显示在其他应用上层」页面；授权返回后自动启动面板并 `finish()` | 系统要求，避免点了图标毫无反应 |
 | 无权限不弹权限页的其他场景 | 用户拒绝后再次点击图标仍进入引导页，不静默失败 | 可恢复性 |
 | Android UI 技术 | 原生 Android View + 自定义 `View` 绘制键面（Canvas），不引入 Compose/AndroidX 依赖（仅 Kotlin 标准库）；菜单/图标用矢量 drawable | 面板是固定尺寸自绘棋盘格，View 直接绘制最可控且 APK 小、构建稳；避免在不熟悉的小窗/悬浮场景引入 Compose 生命周期复杂度 |
@@ -135,7 +135,7 @@ flowchart TD
     Settings --> Resume["返回 onResume 复查权限"]
     Resume -- "已授权" --> Start
     Resume -- "未授权" --> Guide
-    Overlay --> Close["点击 ✕ / 通知「关闭」"]
+    Overlay --> Close["双击面板 / 通知「关闭」"]
     Close --> Stop["移除悬浮窗，停止服务（位置记忆随之清空）"]
 ```
 
@@ -152,26 +152,26 @@ flowchart TD
 
 - **窗口**：`WindowManager.LayoutParams`：`TYPE_APPLICATION_OVERLAY`，`panelWidthPx × panelHeightPx`，`FLAG_NOT_FOCUSABLE | FLAG_LAYOUT_IN_SCREEN | FLAG_LAYOUT_NO_LIMITS`，`PixelFormat.TRANSLUCENT`，`Gravity.TOP | Gravity.START`，`layoutInDisplayCutoutMode = LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES`；不抢占输入焦点，不阻挡面板外触摸。
 - **尺寸**：
-  - 基准（scale=1）：键宽 50dp、键高 64dp、键距 6dp、行间中心距 56dp、键盘内边距 10dp、面板内边距 12dp、面板圆角 18dp；顶部栏高 36dp（仅承载右侧 ✕，不随 scale 缩小）。
+  - 基准（scale=1）：键宽 50dp、键高 64dp、键距 6dp、行间中心距 56dp、键盘内边距 10dp、面板内边距 12dp、面板圆角 18dp；无顶部栏、无关闭按钮。
   - 面板基准宽 = `(10 × 56 − 6 + 2×10 + 2×12) = 598dp`（首行 10 键为最宽行，与 macOS `KeymapPanelLayout` 一致）；`scale = min(1.3, screenWidth × 0.92 / 598)`；面板按 scale 等比缩放，宽度取整到像素并夹取不超过屏幕可用宽。
-  - 高度 = 顶部栏 + 3 行键 + 键盘上下内边距 + 面板上下内边距（按 scale）。
+  - 高度 = 3 行键 + 键盘上下内边距 + 面板上下内边距（按 scale，无顶部栏）。
 - **配色**：完全沿用 macOS `PanelTheme` / `KeyFacePalette` 的浅色与深色色值：
   - 面板背景：深 `(0.055,0.078,0.106)` / 浅 `(0.949,0.965,0.980)`，可用同色系斜向渐变逼近 macOS；描边深色白 9% / 浅色黑 9%。
   - 键盘底板：深 `(0.082,0.114,0.149)×0.52` / 浅白 `0.82×0.52`，描边同面板规则（0.7dp 视觉线宽）。
   - 键面：深 `(0.118,0.165,0.212)` / 浅白；键描边深白 10% / 浅黑 12%；键圆角 `7.2dp × scale`。
   - 键面文字：角标字母 `cornerLetter`；声母行 `initialPrimary`（深色 `(0.431,0.722,1.0)` / 浅色 `(0.02,0.36,0.72)`）；韵母标注 `finalPrimary`（深色 `(1.0,0.722,0.42)` / 浅色 `(0.60,0.32,0.0)`）。
-  - ✕ 按钮：`textSecondary` 颜色、36dp 触控区（图标 13dp），背景透明，按下态轻微高亮圆形；`contentDescription="关闭键位面板"`。
+  - 不绘制关闭按钮；双击面板任意位置关闭（见「拖动」「关闭」）。
 - **键面内容**：与 macOS `KeyFaceContent` 一致：
   - 左上角标小字母（大写，圆体风格可用 `sans-serif-medium`，字号 `11dp × scale`，最小 8dp）；
   - 右上声母行（有 `initialLine` 才显示，`initialLineSize = max(9, 14×scale)`，等宽字体）；
   - 居中韵母标注（单韵母 `max(10.5, 20×scale)`，双韵母两行 `max(8.5, 14.5×scale)`，等宽字体，多行逐行居中）。
   - 字号以 dp 换算 px，不随系统字体缩放变化，防止固定键面被撑破（与 macOS 固定字号缩放一致）。
 - **拖动**：
-  - 触摸面板非 ✕ 区域按下并移动超过 touch slop 后进入拖动，窗口位置随手指增量 `WindowManager.updateViewLayout` 更新；
+  - 触摸面板任意位置按下并移动超过 touch slop 后进入拖动，窗口位置随手指屏幕坐标绝对位移 `WindowManager.updateViewLayout` 更新（按显示帧节流）；
   - 位置夹取在可用显示区域（扣除系统栏 / 刘海安全区，容错旧 API 用 decor 尺寸与状态栏资源高度）内；
   - 服务存活期间保存当前 `x/y`，配置变更（旋转、深浅色切换）重建面板时保留并按新边界夹取；关闭服务后不持久化。
-  - 单击面板（未移动、未点 ✕）无任何动作，不消费点击外部。
-- **关闭**：✕ 点击或通知动作 → `stopSelf()` → `onDestroy` 移除视图；不保留任何服务或窗口。
+  - 单击面板（未移动、非双击）无任何动作，不消费点击外部；双击面板任意位置关闭（两次点击在系统双击超时 `getDoubleTapTimeout` 与双击位移容差 `scaledDoubleTapSlop` 内）。
+- **关闭**：双击面板或通知动作 → `stopSelf()` → `onDestroy` 移除视图；不保留任何服务或窗口。
 - **系统主题**：`resources.configuration.uiMode & UI_MODE_NIGHT_MASK` 决定调色板；`Service.onConfigurationChanged` 中重读配置：若宽度/主题变化则重建面板并保持位置（夹取后）。
 - **通知**：低重要性关闭声音/震动的通知渠道「键位面板状态」，常驻通知标题「鹤影键位面板正在显示」，文本「点按通知中的「关闭」可收起面板」，带「关闭」ActionIntent；不设置点击通知主体跳转（避免 vivo 小窗干扰），只保留关闭动作。Android 13+ 未授予通知权限时前台服务仍合法运行。
 
@@ -257,8 +257,8 @@ android/
 1. `adb install -r` 安装 debug APK；
 2. 首次 `adb shell am start -n com.honlnk.heying/.MainActivity`（严禁 monkey）→ 无权限时显示引导卡片（截图确认）；
 3. 通过引导跳转系统页面授权（或用户/界面实际授权）→ 返回后自动弹出面板并覆盖在当前界面之上（截图确认）；
-4. 验证面板尺寸约 92% 屏宽、三行 26 键、文字完整不截断、右上角 ✕ 可见；
-5. `adb shell input swipe` 拖动面板 → 位置变化并保持；点击 ✕ → 面板消失、服务停止、无残留窗口；
+4. 验证面板尺寸约 92% 屏宽、三行 26 键、文字完整不截断、无顶部栏；
+5. `adb shell input swipe` 拖动面板 → 位置变化并保持；双击面板 → 面板消失、服务停止、无残留窗口；
 6. 再次 `am start` 唤起 → 面板重新出现在默认居中位置；
 7. 深色模式验证：记录当前 `cmd uimode night` 原值 → 切深色截图 → 立即恢复原值并确认恢复后界面为浅色；
 8. 验证前后 `accelerometer_rotation` 保持 0、无系统设置残留改动。
@@ -328,3 +328,4 @@ android/
 | 2026-12-15 | 阶段 2 · Android 工程与单测 | 已完成 | 9d2c4d3 | `./gradlew :app:testDebugUnitTest` 11 项全绿；`./gradlew :app:assembleDebug` 成功（APK 约 1.2MB，含 `assets/flypy-keymap.json`，仅 3 项权限且无 `INTERNET`）。偏差：`KeymapPanelView` 绘制韵母标注时改为按行盒计算基线，修正多韵母文字偏移；`PermissionGuideView` 合并进 `MainActivity` 的 `showGuide()`，不单独建类。 |
 | 2026-12-15 | 阶段 3 · 真机验证 | 已完成 | 9d2c4d3 | vivo V2361A（Android 16）`adb install -r` 成功。验证：无权限引导卡片显示（截图）；跳转系统悬浮窗权限页并开启后 `appops get ... SYSTEM_ALERT_WINDOW` 为 allow；返回自动弹出面板覆盖在当前界面之上（窗口 `[43,940][1036,1460]`，1080×2400 屏幕，宽约 92%，三行 26 键文字完整、右上角 ✕ 可见，深/浅色截图正确）；`input swipe` 拖动位置变化并夹取到可用区顶部 `(0,152)`；点击 ✕ 后面板窗口与服务计数归零、无残留通知；再次 `am start` 默认居中 `(43,940)`；`cmd uimode night` 原值 `yes`，临时切 `no` 验证浅色后已恢复 `yes`，`accelerometer_rotation=0`、`user_rotation=0` 未变。偏差：vivo 包安装器弹出「外部来源应用 / 继续安装」确认页，通过 `uiautomator dump` 坐标点击继续；权限页开启后返回键触发服务启动与面板显示。 |
 | 2026-12-15 | 阶段 4 · 文档收尾与提交 | 已完成 | 9d2c4d3 | `README.md` 更新多平台目录、macOS 新路径、Android 构建/安装/侧边栏说明；本计划施工日志与偏差回写；`android/app/build`、`android/.gradle`、`android/local.properties`、`macos/.build`、`macos/dist` 均被 `.gitignore` 忽略；全部改动提交到 `dev`（未 push）。 |
+| 2026-12-15 | 真机反馈修复 · 拖动与关闭交互 | 已完成 | - | 用户真机反馈拖动卡顿抖动、右上角 ✕ 过大。修复：触摸坐标改用 `rawX/rawY` 绝对屏幕坐标 + `Choreographer` 按帧节流 `updateViewLayout`，拖动几何抽为 `OverlayBounds.draggedPosition` 并加单测；按用户要求移除 ✕ 与顶部栏（面板基准高 284→248dp），改为双击面板任意位置关闭（`DoubleTapTracker`，系统双击超时与双击位移容差）并加单测；通知「关闭」保留。验证：JVM 单测全绿；真机重装后确认新面板无顶部栏（窗口 `(43,994)(993x412)`）、单指连续双击关闭且服务/窗口归零、单击无动作、慢速两击不关闭、拖动位置准确（+500px 位移误差约 27px，对角位移精确）、drag 后双击关闭正常；设备设置保持原值。 |

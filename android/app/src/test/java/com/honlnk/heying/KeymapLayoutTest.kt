@@ -24,11 +24,11 @@ class KeymapLayoutTest {
         // 键盘宽 = (10 * 56 - 6 + 20) = 574；面板宽 = 574 + 24 = 598
         assertEquals(574f, layout.keyboardWidth, 0.001f)
         assertEquals(598f, layout.panelWidth, 0.001f)
-        // 键盘高 = 3 * 70 - 6 + 20 = 224；面板高 = 36 + 224 + 24 = 284
+        // 键盘高 = 3 * 70 - 6 + 20 = 224；面板高 = 224 + 24 = 248（无顶部栏）
         assertEquals(224f, layout.keyboardHeight, 0.001f)
-        assertEquals(284f, layout.panelHeight, 0.001f)
+        assertEquals(248f, layout.panelHeight, 0.001f)
         assertEquals(598, layout.panelWidthPx)
-        assertEquals(284, layout.panelHeightPx)
+        assertEquals(248, layout.panelHeightPx)
     }
 
     @Test
@@ -54,20 +54,9 @@ class KeymapLayoutTest {
                 assertTrue(key.right <= keyboard.right)
                 assertTrue(key.top >= keyboard.top)
                 assertTrue(key.bottom <= keyboard.bottom)
+                assertTrue(key.right <= layout.panelWidth)
+                assertTrue(key.bottom <= layout.panelHeight)
             }
         }
-        val close = layout.closeRect()
-        assertTrue(close.left >= 0f && close.right <= layout.panelWidth)
-        assertTrue(close.top >= 0f && close.bottom <= layout.panelHeight)
-        // 关闭按钮不与键盘区域重叠
-        assertTrue(close.bottom <= keyboard.top + 0.01f || close.top >= keyboard.bottom)
-    }
-
-    @Test
-    fun closeRectDoesNotOverlapFirstKeyRow() {
-        val layout = KeymapLayout(1f, 1f, rows, insets)
-        val close = layout.closeRect()
-        val firstKey = layout.keyRect(0, 0)
-        assertTrue(close.bottom <= firstKey.top)
     }
 }
