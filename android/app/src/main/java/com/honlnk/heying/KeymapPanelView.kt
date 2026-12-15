@@ -8,6 +8,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
+import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -67,6 +69,18 @@ class KeymapPanelView(
         textAlign = Paint.Align.CENTER
     }
 
+    private val highlightState = KeyHighlightState()
+    private val highlightFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var highlightFrameScheduled = false
+    private val highlightFrameCallback = Choreographer.FrameCallback {
+        highlightFrameScheduled = false
+        val now = SystemClock.uptimeMillis()
+        highlightState.prune(now)
+        invalidate()
+        if (!highlightState.isEmpty()) scheduleHighlightFrame()
+    }
+
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private val doubleTapTracker = DoubleTapTracker(
         ViewConfiguration.getDoubleTapTimeout().toLong(),
@@ -89,8 +103,32 @@ class KeymapPanelView(
     }
 
     override fun onDraw(canvas: Canvas) {
+        val now = SystemClock.uptimeMillis()
         drawPanelBackground(canvas)
-        drawKeyboard(canvas)
+        drawKeyboard(canvas, now)
+    }
+
+    /** 由悬浮服务转发无障碍事件中新增的字母：高亮对应键面并驱动余晖消退动画。 */
+    fun highlightLetters(letters: List<Char>) {
+        if (letters.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        for (letter in letters) highlightState.hit(letter, now)
+        invalidate()
+        scheduleHighlightFrame()
+    }
+
+    private fun scheduleHighlightFrame() {
+        if (highlightFrameScheduled) return
+        highlightFrameScheduled = true
+        Choreographer.getInstance().postFrameCallback(highlightFrameCallback)
+    }
+
+    override fun onDetachedFromWindow() {
+        if (highlightFrameScheduled) {
+            Choreographer.getInstance().removeFrameCallback(highlightFrameCallback)
+            highlightFrameScheduled = false
+        }
+        super.onDetachedFromWindow()
     }
 
     private fun drawPanelBackground(canvas: Canvas) {
@@ -108,7 +146,7 @@ class KeymapPanelView(
         canvas.drawRoundRect(rect, layout.cornerRadius, layout.cornerRadius, strokePaint)
     }
 
-    private fun drawKeyboard(canvas: Canvas) {
+    private fun drawKeyboard(canvas: Canvas, now: Long) {
         val keyboard = layout.keyboardRect()
         roundRect(keyboard.left, keyboard.top, keyboard.right, keyboard.bottom, layout.cornerRadius)
         fillPaint.color = keyboardFill
@@ -121,18 +159,42 @@ class KeymapPanelView(
             val letters = data.rows[row]
             for (column in letters.indices) {
                 val key = data.keyByLetter[letters[column].toString()] ?: continue
-                drawKey(canvas, key, layout.keyRect(row, column))
+                val intensity = highlightState.intensity(letters[column], now)
+                drawKey(canvas, key, layout.keyRect(row, column), intensity)
             }
         }
     }
 
-    private fun drawKey(canvas: Canvas, key: FlypyKey, keyRect: KeyRect) {
+    private fun drawKey(canvas: Canvas, key: FlypyKey, keyRect: KeyRect, intensity: Float) {
+        val accent = palette.accent.argb()
+        // 光晕：高亮时向键面外扩散一圈淡 accent（对应 macOS KeySurface 的 shadow）。
+        if (intensity > 0f) {
+            val glowOutset = 3f * density
+            roundRect(
+                keyRect.left - glowOutset, keyRect.top - glowOutset,
+                keyRect.right + glowOutset, keyRect.bottom + glowOutset,
+                layout.keyCornerRadius + glowOutset
+            )
+            highlightFillPaint.color = palette.accent.argb(0.22f * intensity)
+            canvas.drawRoundRect(rect, layout.keyCornerRadius + glowOutset, layout.keyCornerRadius + glowOutset, highlightFillPaint)
+        }
+
         roundRect(keyRect.left, keyRect.top, keyRect.right, keyRect.bottom, layout.keyCornerRadius)
         fillPaint.color = keyFill
         canvas.drawRoundRect(rect, layout.keyCornerRadius, layout.keyCornerRadius, fillPaint)
+        if (intensity > 0f) {
+            // 高亮填充上限与 macOS 一致（0.15），保证键面文字对比度。
+            highlightFillPaint.color = palette.accent.argb(MAX_HIGHLIGHT_FILL_OPACITY * intensity)
+            canvas.drawRoundRect(rect, layout.keyCornerRadius, layout.keyCornerRadius, highlightFillPaint)
+        }
         strokePaint.color = keyBorder
         strokePaint.strokeWidth = 0.6f * density
         canvas.drawRoundRect(rect, layout.keyCornerRadius, layout.keyCornerRadius, strokePaint)
+        if (intensity > 0f) {
+            highlightStrokePaint.color = palette.accent.argb(0.45f + 0.55f * intensity)
+            highlightStrokePaint.strokeWidth = (1f + 0.8f * intensity) * density
+            canvas.drawRoundRect(rect, layout.keyCornerRadius, layout.keyCornerRadius, highlightStrokePaint)
+        }
 
         val innerLeft = keyRect.left + layout.horizontalPadding
         val innerRight = keyRect.right - layout.horizontalPadding
@@ -243,5 +305,10 @@ class KeymapPanelView(
     private fun resetGesture() {
         activePointerId = MotionEvent.INVALID_POINTER_ID
         dragging = false
+    }
+
+    companion object {
+        /** 与 macOS KeyFacePalette.maximumHighlightFillOpacity 一致。 */
+        const val MAX_HIGHLIGHT_FILL_OPACITY = 0.15f
     }
 }

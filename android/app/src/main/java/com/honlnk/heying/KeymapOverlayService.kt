@@ -21,7 +21,7 @@ import android.view.WindowManager
  * 承载悬浮键位面板的前台服务。
  * 面板使用公开的 TYPE_APPLICATION_OVERLAY 窗口，不抢焦点；关闭时移除窗口并停止服务。
  */
-class KeymapOverlayService : Service(), KeymapPanelCallbacks {
+class KeymapOverlayService : Service(), KeymapPanelCallbacks, KeyHighlightBus.Listener {
 
     private lateinit var windowManager: WindowManager
     private lateinit var data: KeymapData
@@ -54,6 +54,7 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         choreographer = Choreographer.getInstance()
         data = KeymapAssets.load(assets)
+        KeyHighlightBus.register(this)
         startForegroundCompat()
         showPanelIfNeeded()
     }
@@ -77,9 +78,23 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
     }
 
     override fun onDestroy() {
+        KeyHighlightBus.unregister(this)
         removePanelView()
         isRunning = false
+        notifyStateChanged()
         super.onDestroy()
+    }
+
+    private fun notifyStateChanged() {
+        try {
+            sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(packageName))
+        } catch (_: Exception) {
+            // 状态刷新广播失败不影响面板。
+        }
+    }
+
+    override fun onHighlightLetters(letters: List<Char>) {
+        panelView?.highlightLetters(letters)
     }
 
     private fun showPanelIfNeeded() {
@@ -141,6 +156,7 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
         currentPalette = palette
         currentScale = scale
         isRunning = true
+        notifyStateChanged()
     }
 
     private fun removePanelView() {
@@ -312,6 +328,7 @@ class KeymapOverlayService : Service(), KeymapPanelCallbacks {
 
     companion object {
         const val ACTION_CLOSE = "com.honlnk.heying.action.CLOSE"
+        const val ACTION_STATE_CHANGED = "com.honlnk.heying.action.STATE_CHANGED"
         private const val CHANNEL_ID = "keymap_overlay"
         private const val NOTIFICATION_ID = 1001
 

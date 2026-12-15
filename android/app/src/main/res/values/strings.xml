@@ -1,13 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">鹤影</string>
-    <string name="guide_title">鹤影键位</string>
-    <string name="guide_body">在系统设置中开启「显示在其他应用上层」权限后，从侧边栏或桌面点击鹤影即可直接显示小鹤双拼键位面板。</string>
-    <string name="guide_grant">去授权</string>
-    <string name="guide_close">关闭</string>
     <string name="notification_channel_name">键位面板状态</string>
     <string name="notification_title">鹤影键位面板正在显示</string>
     <string name="notification_text">点按通知中的「关闭」可收起面板</string>
     <string name="notification_action_close">关闭</string>
     <string name="panel_content_description">小鹤双拼键位面板</string>
+
+    <string name="accessibility_service_label">鹤影按键高亮</string>
+    <string name="accessibility_service_description">在悬浮键位面板中高亮刚输入的字母。只读取文本变化事件中的新旧文本与新增字母，不读取窗口内容，不记录、不保存、不联网。</string>
+
+    <string name="home_subtitle">小鹤双拼练习助手 · 悬浮键位面板</string>
+    <string name="home_version">Android 版 v%1$s (%2$d)</string>
+
+    <string name="home_overlay_title">悬浮键位面板</string>
+    <string name="home_overlay_granted">已授权「显示在其他应用上层」</string>
+    <string name="home_overlay_missing">未授权「显示在其他应用上层」</string>
+    <string name="home_overlay_body">授权后，从 vivo 智慧侧边栏点击鹤影即可一键直达键位面板；桌面图标进入本页面。</string>
+    <string name="home_overlay_grant_button">去授权</string>
+    <string name="home_overlay_show">显示面板</string>
+    <string name="home_overlay_showing">面板显示中</string>
+    <string name="home_overlay_hide">关闭面板</string>
+    <string name="home_overlay_settings_link">前往系统悬浮窗设置</string>
+
+    <string name="home_highlight_title">按键高亮</string>
+    <string name="home_highlight_enabled">已开启无障碍按键高亮</string>
+    <string name="home_highlight_disabled">未开启无障碍按键高亮</string>
+    <string name="home_highlight_body">开启后，打字时悬浮面板会实时高亮刚按下的字母并缓慢消退，帮助练习小鹤双拼盲打。仅用于高亮提示，不读取输入内容、不保存任何文字。</string>
+    <string name="home_highlight_enable">去开启</string>
+    <string name="home_highlight_settings">无障碍设置</string>
+    <string name="home_highlight_restricted_tip">若系统提示「受限制的设置」，请在「应用信息」右上角菜单中选择「允许受限的设置」后再开启。本功能为可选，不开启也可正常使用键位面板。</string>
+    <string name="home_app_info_button">应用信息</string>
+
+    <string name="home_usage_title">使用提示</string>
+    <string name="home_usage_sidebar">vivo 智慧侧边栏：设置 → 快捷与辅助 → 智慧侧边栏 → 编辑，勾选「鹤影」；点击图标直接弹出键位面板。</string>
+    <string name="home_usage_desktop">桌面图标：进入本页面，查看权限状态、版本号与使用说明。</string>
+    <string name="home_usage_panel">面板操作：按住任意位置拖动；双击面板任意位置关闭；通知栏可关闭面板。</string>
+
+    <string name="home_about_title">关于与隐私</string>
+    <string name="home_about_body">鹤影 · 小鹤双拼练习助手 Android 轻量版。只做键位面板与可选按键高亮。</string>
+    <string name="home_about_privacy">不联网、不写磁盘、不截屏、不读取剪贴板。悬浮面板仅在显示期间绘制；无障碍按键高亮仅读取文本变化事件中的新增字母，忽略密码框与本应用，随时可在系统设置中关闭。</string>
 </resources>

@@ -313,6 +313,46 @@ android/
 
 ---
 
+## 九（追加）、Android v0.2：主页面与按键高亮（2026-12-15 追加）
+
+> 本阶段追加需求：桌面图标进入主页面（含版本号与状态信息），vivo 智慧侧边栏继续一键直开键位面板；Android 端新增「按键高亮」——通过无障碍服务监听文本变化，在悬浮面板中高亮刚输入的字母并按 macOS 同样节奏余晖消退，不做顶部摘要/拼音/上屏展示。
+
+### 9.1 追加决策
+
+| 决策项 | 结论 | 说明 |
+|---|---|---|
+| 入口分流 | `MainActivity` 保持透明路由（`MAIN`/`LAUNCHER`，`singleTask`，`excludeFromRecents=true`）：`referrer` 为 `com.vivo.smartmultiwindow` 或 `com.vivo.upslide` 且已授权悬浮窗 → 启动 `KeymapOverlayService` 并立刻 `finish()`；其余入口（桌面 launcher、无 referrer、其他调用方）以及侧边栏未授权时 → 启动 `HomeActivity` 主页面并 `finish()` | 2026-12-15 真机实测：vivo 侧边栏 referrer=`android-app://com.vivo.smartmultiwindow`，桌面=`android-app://com.bbk.launcher2`；反编译普通全屏路径为 `com.vivo.upslide`，一并识别 |
+| 主页面承载 | 新增 `HomeActivity`（`exported=false`，`launchMode=singleTask`，`taskAffinity=com.honlnk.heying.home`，普通不透明主题）：独立任务栈，避免主页面留在后台任务栈时被侧边栏点击带到前台遮挡当前应用 | 主页面从 `MainActivity` 以 `FLAG_ACTIVITY_NEW_TASK` 启动 |
+| 侧边栏未授权回退 | 从侧边栏点击但未授权：打开 `HomeActivity` 并带 `EXTRA_FROM_SIDEBAR=true`，顶部显示悬浮窗权限提示；授权返回 `onResume` 发现已授权 → 自动启动悬浮服务并 `finish()`，回到之前正在使用的应用 | 保持原引导体验的自动闭环 |
+| 主页面内容 | 应用图标 + 标题「鹤影」/副标题「小鹤双拼练习助手」+ 版本行 `Android 版 v{versionName} ({versionCode})`；卡片：①「悬浮键位面板」含权限状态、显示/关闭面板按钮与权限设置入口；②「按键高亮」含无障碍状态、去开启/无障碍设置入口、应用信息入口（受限设置提示）；③「使用提示」含侧边栏添加路径、桌面/侧边栏入口说明、拖动与双击关闭；④「关于」含隐私边界与 MIT License | 用户授权「你看着来就行 可以加入一点版本号什么的 有用的信息」；跟随系统深浅色，复用 KeymapPalette 色值，原生 View 自绘 |
+| 版本号 | Android 版本线升级：`versionName 0.2.0`、`versionCode 2`（主页面动态读取 `PackageManager` 展示） | 功能增量自然升级 |
+| 按键高亮数据来源 | 新增 `KeyHighlightAccessibilityService`（`BIND_ACCESSIBILITY_SERVICE`，`accessibilityEventTypes=typeViewTextChanged`，`canRetrieveWindowContent=false`，`notificationTimeout=50`）：只解析 `TYPE_VIEW_TEXT_CHANGED` 的 `beforeText` / `text` / `addedCount` 得到新插入字符；不读取窗口内容、不请求 `onKeyEvent`（软键盘不发 KeyEvent）、不做自定义输入法 | 公开 API；软键盘输入在 EditText 上以文本变化事件体现，兼顾拼音组合串逐字母出现与选词上屏（汉字不上高亮） |
+| 文本提取规则 | 忽略 `event.isPassword` 与自身包名；按 `beforeText` 与 `afterText` 最长公共前后缀求新增子串；只保留 ASCII `a-z`（转小写）；单次事件最多取末尾 3 个字母（防止粘贴/整词提交造成整盘全亮） | 纯 Kotlin `KeyHighlightExtractor` + JVM 单测 |
+| 高亮视觉与消退 | 复刻 macOS `KeySurface`：键面叠加 accent 填充上限 `0.15`（保证文字对比度），accent 描边 `0.45 + 0.55 * intensity`、线宽 `1 + 0.8 * intensity` dp；按键事件后保持 `140ms` 全亮，再线性消退 `500ms`（总 640ms）；多键可同时高亮；`Choreographer` 每帧驱动重绘直至全部消退；不做顶部摘要/拼音/上屏、不显示历史 | 用户明确「只做按键高亮，不做顶部展示」；时序与 macOS 默认余晖 0.5s 一致 |
+| 跨服务传递 | 同进程 `KeyHighlightBus`（主线程回调）：`KeymapOverlayService` 创建时注册、销毁时反注册；无障碍事件只在高亮面板正在显示时生效，不因按键自动弹出面板；服务启动/停止时发送包内广播 `ACTION_STATE_CHANGED` 供主页面即时刷新面板状态（`HomeActivity` API 33+ 以 `Context.RECEIVER_NOT_EXPORTED` 动态注册）。主页面打开系统权限页时不加 `FLAG_ACTIVITY_NEW_TASK`，保持主页面所在窗口/任务栈上下文，授权返回后 `onResume` 能直接识别并自动弹面板 | 避免意外打扰用户；API 33+ 注册非系统广播必须指定导出标志，否则 `SecurityException` |
+| 无障碍权限体验 | 主页面显示服务状态与「去开启 / 无障碍设置」按钮，链接到系统无障碍设置；未开启时展示「若系统提示『受限制的设置』，请在应用信息右上角选择『允许受限的设置』后再试」并附「应用信息」入口；`onResume` 刷新状态 | 兼容 Android 13+ 侧载 APK 的受限设置限制 |
+| 隐私边界更新 | 无障碍服务仅读取文本变化事件中的新旧文本与新增字符，不读窗口树、不读剪贴板、不记录/落盘输入内容、不联网；忽略密码框与自身应用 | 保持项目隐私承诺；主页面与系统无障碍说明中写明 |
+| 测试 | 新增 JVM 单测：`KeyHighlightStateTest`（保持/消退/多键/重复按键/清理）、`KeyHighlightExtractorTest`（单字符、组合串、"ni"→"你"、删除、大小写、空 beforeText、上限 3 字母、密码跳过辅助）、`LaunchSourceTest`（侧边栏/桌面/空/前缀伪装） | 门禁：`:app:testDebugUnitTest` 全绿 + `:app:assembleDebug` 成功 |
+| 真机验证 | vivo V2361A：安装 debug APK；桌面图标 → 主页面（版本行、状态、浅/深色截图）；主页面/侧边栏授权引导；侧边栏点击 → 直接悬浮面板；开启无障碍（记录并恢复原值）→ 在系统设置搜索框输入字母验证面板高亮与余晖消退截图；确认 `accelerometer_rotation` 等系统设置保持原值 | 无障碍开关如有改动，测试结束立即恢复原值 |
+
+### 9.2 新旧机制替代表（追加）
+
+| 能力 | 旧机制 | 新机制 | 旧机制去向 |
+|---|---|---|---|
+| 桌面图标点击 | 透明入口直接弹悬浮面板 | 透明 `MainActivity` 路由 → `HomeActivity` 主页面（侧边栏点击仍直弹面板） | **替换**（仅桌面/非侧边栏入口） |
+| 未授权引导 | `MainActivity.showGuide()` 极简卡片 | `HomeActivity` 主页面顶部悬浮窗权限状态与去授权按钮（侧边栏进入时授权返回自动弹面板） | **替换**（移除 `showGuide` 与 `guide_*` 文案） |
+| 面板键面 | 静态 26 键 | 静态 26 键 + 按键高亮/余晖 | **增强**（无按键时不改变绘制） |
+| 权限声明 | 悬浮窗 + 前台服务 | 追加无障碍服务绑定声明（`BIND_ACCESSIBILITY_SERVICE`，由系统绑定，不新增普通权限请求） | **新增**（可选功能，不开启也能用面板） |
+
+### 9.3 本阶段明确不做
+
+1. 不做顶部摘要行、按键拼音解码、上屏/候选词/历史记录展示（用户明确不要求顶部展示）；
+2. 不做自定义输入法（IME），不改系统默认输入法，不申请 `FLAG_REQUEST_FILTER_KEY_EVENTS` 过滤硬件按键；
+3. 不做输入内容持久化、日志落盘、网络同步；
+4. 不做设置页持久化开关、主题切换、透明度/字号调节（沿用系统深浅色）；
+5. 不新增 Android 发版工作流、官网下载区与签名发布链路；
+6. 不修改 macOS 端功能与共享键位数据格式。
+
 ## 九、文档同步计划与施工日志
 
 - 施工每完成一个阶段后更新本文件「施工日志」；
@@ -329,3 +369,4 @@ android/
 | 2026-12-15 | 阶段 3 · 真机验证 | 已完成 | 9d2c4d3 | vivo V2361A（Android 16）`adb install -r` 成功。验证：无权限引导卡片显示（截图）；跳转系统悬浮窗权限页并开启后 `appops get ... SYSTEM_ALERT_WINDOW` 为 allow；返回自动弹出面板覆盖在当前界面之上（窗口 `[43,940][1036,1460]`，1080×2400 屏幕，宽约 92%，三行 26 键文字完整、右上角 ✕ 可见，深/浅色截图正确）；`input swipe` 拖动位置变化并夹取到可用区顶部 `(0,152)`；点击 ✕ 后面板窗口与服务计数归零、无残留通知；再次 `am start` 默认居中 `(43,940)`；`cmd uimode night` 原值 `yes`，临时切 `no` 验证浅色后已恢复 `yes`，`accelerometer_rotation=0`、`user_rotation=0` 未变。偏差：vivo 包安装器弹出「外部来源应用 / 继续安装」确认页，通过 `uiautomator dump` 坐标点击继续；权限页开启后返回键触发服务启动与面板显示。 |
 | 2026-12-15 | 阶段 4 · 文档收尾与提交 | 已完成 | 9d2c4d3 | `README.md` 更新多平台目录、macOS 新路径、Android 构建/安装/侧边栏说明；本计划施工日志与偏差回写；`android/app/build`、`android/.gradle`、`android/local.properties`、`macos/.build`、`macos/dist` 均被 `.gitignore` 忽略；全部改动提交到 `dev`（未 push）。 |
 | 2026-12-15 | 真机反馈修复 · 拖动与关闭交互 | 已完成 | 61f9c08 | 用户真机反馈拖动卡顿抖动、右上角 ✕ 过大。修复：触摸坐标改用 `rawX/rawY` 绝对屏幕坐标 + `Choreographer` 按帧节流 `updateViewLayout`，拖动几何抽为 `OverlayBounds.draggedPosition` 并加单测；按用户要求移除 ✕ 与顶部栏（面板基准高 284→248dp），改为双击面板任意位置关闭（`DoubleTapTracker`，系统双击超时与双击位移容差）并加单测；通知「关闭」保留。验证：JVM 单测全绿；真机重装后确认新面板无顶部栏（窗口 `(43,994)(993x412)`）、单指连续双击关闭且服务/窗口归零、单击无动作、慢速两击不关闭、拖动位置准确（+500px 位移误差约 27px，对角位移精确）、drag 后双击关闭正常；设备设置保持原值。 |
+| 2026-12-15 | Android v0.2 · 主页面与按键高亮 | 已完成 | 待回填 | 新增 `HomeActivity` 主页面（版本行 `Android 版 v0.2.0 (2)`、悬浮面板状态与显示/关闭按钮、按键高亮状态与开启/应用信息入口、受限设置提示、使用提示、关于与隐私），`MainActivity` 改为透明路由（`LaunchSource` 识别 vivo 侧边栏 referrer 直开面板，其余进主页面，侧边栏未授权带 `EXTRA_FROM_SIDEBAR=true` 进主页面授权后自动弹面板并 finish），`versionName 0.2.0` / `versionCode 2`；新增无障碍 `KeyHighlightAccessibilityService` + `KeyHighlightExtractor`/`KeyHighlightState`/`KeyHighlightBus`，`KeymapPanelView` 按 macOS 节奏高亮（填充上限 0.15、描边与外发光、140ms 全亮 + 500ms 线性消退、Choreographer 逐帧）；`KeymapOverlayService` 注册总线并广播 `ACTION_STATE_CHANGED`。验证：JVM 单测 36 项全绿、`assembleDebug` 成功；真机 vivo V2361A 验证 ① `am start` 进主页面（浅色/深色截图，版本行正确）② 点「显示面板」→ 服务前台运行、主页面即时变「面板显示中/关闭面板」，点「关闭面板」恢复「显示面板」③ 侧边栏点鹤影（已授权）→ 直接弹面板、不经过主页面 ④ 拒绝悬浮窗权限后从侧边栏进入 → 主页面显示「未授权」与「去授权」，走系统悬浮窗页授权返回 → 自动弹面板并 finish（无 HomeActivity 残留）⑤ 临时开启无障碍（原值记录：`enabled_accessibility_services` 空、`accessibility_enabled=0`）→ `dumpsys accessibility` 已绑定服务，系统搜索框输入 `nihao` 时面板对应键高亮并消退（截图为证），主页面显示「已开启无障碍按键高亮」；测试后已恢复无障碍原值、`cmd uimode night` 原值 no、`accelerometer_rotation=0`、`user_rotation=0`，悬浮窗权限恢复 allow。偏差：主页面动态广播接收器在 targetSdk 36 上必须传 `RECEIVER_NOT_EXPORTED`（否则 `SecurityException` 崩溃，已修）；打开系统权限页的 Intent 去掉了 `FLAG_ACTIVITY_NEW_TASK`，避免侧边栏未授权回退（vivo 小窗 freeform 模式）时权限页被拉到另一任务导致返回后 HomeActivity 不恢复（已修）；`MainActivity` 的 `overridePendingTransition(0, 0)` 在 targetSdk 36 上有弃用告警但不影响构建。 |
